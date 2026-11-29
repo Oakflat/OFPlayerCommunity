@@ -7,12 +7,27 @@ using OFPlayer_WinUI.Views;
 namespace OFPlayer.Community;
 public sealed partial class MainWindow
 {
+#if DEBUG || OFPLAYER_DEV
+    private OfPlayer.Development.DevelopmentSession? developmentSession;
+#endif
     private TrayIconHost? trayIcon;
     private TrayMenu? trayMenu;
     private bool inTray, closePrompt;
     private TrayMenuState CurrentTrayState() => new(Root.RequestedTheme, model.PlaybackTitle, model.PlaybackArtist, model.IsPlaying, model.CanPlay, model.CanSkip, CapsuleWindow.IsVisible, CapsuleWindow.IsOpening);
     private void InitializeTray()
     {
+#if DEBUG || OFPLAYER_DEV
+        DevBrand.Text = "Community DEV";
+        if (developmentSession is null)
+        {
+            try
+            {
+                developmentSession = new("community-desktop", DispatcherQueue,
+                    () => (model.IsConnected, model.IsPlaying, inTray), ExitApplication);
+            }
+            catch (Exception error) { PreviewLog.Write("Dev session unavailable: " + error.GetType().Name); }
+        }
+#endif
         try
         {
             trayIcon = new(command => DispatcherQueue.TryEnqueue(async () => await TrayAction(command)), (x, y) => DispatcherQueue.TryEnqueue(() =>
@@ -179,6 +194,9 @@ public sealed partial class MainWindow
         if (closing)
             return;
         closing = true;
+#if DEBUG
+        developmentSession?.Phase("draining");
+#endif
         AppWindow.Changed -= OnAppWindowChanged;
         sidebarWidth?.Stop();
         smartHoverTimer?.Stop();
@@ -196,10 +214,16 @@ public sealed partial class MainWindow
             await SaveVideos();
             video?.Dispose();
             await model.DisposeAsync();
+#if DEBUG
+            developmentSession?.Phase("cleaned");
+#endif
         }
         catch (Exception error)
         {
             PreviewLog.Write("Community shutdown: " + error.Message);
+#if DEBUG
+            developmentSession?.Phase("failed." + error.GetType().Name);
+#endif
         }
         finally
         {
