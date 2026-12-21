@@ -20,7 +20,8 @@ public sealed record CapsuleAppearance(
     string Wave,
     string Width,
     string Controls,
-    string WhenPaused)
+    string WhenPaused,
+    bool Locked = false)
 {
     public const string PreferenceKey = "lyricCapsule";
     public const int MinOpacity = 60;
@@ -35,7 +36,7 @@ public sealed record CapsuleAppearance(
     /// <summary>"line" follows the lyric being sung; a profile saved with the old "song" falls back to it.</summary>
     public static readonly string[] Widths = { "line", "fixed" };
     public static readonly string[] ControlModes = { "hover", "always" };
-    public static readonly string[] PausedModes = { "keep", "mini" };
+    public static readonly string[] PausedModes = { "keep", "mini", "always" };
 
     public static CapsuleAppearance Default { get; } =
         new("dark", "cover", 100, true, "medium", "meta", "left", "echo", "line", "hover", "keep");
@@ -62,23 +63,24 @@ public sealed record CapsuleAppearance(
             opacityElement.TryGetDouble(out var opacityValue) && double.IsFinite(opacityValue)
                 ? ClampOpacity(opacityValue)
                 : fallback.Opacity;
-        var spin = value.TryGetProperty("spin", out var spinElement) &&
-            spinElement.ValueKind is JsonValueKind.True or JsonValueKind.False
-                ? spinElement.GetBoolean()
-                : fallback.Spin;
+        bool PickBoolean(string field, bool current) => value.TryGetProperty(field, out var element) &&
+            element.ValueKind is JsonValueKind.True or JsonValueKind.False
+                ? element.GetBoolean()
+                : current;
 
         return new(
             Pick("theme", Themes, fallback.Theme),
             Pick("accent", Accents, fallback.Accent),
             opacity,
-            spin,
+            PickBoolean("spin", fallback.Spin),
             Pick("fontSize", FontSizes, fallback.FontSize),
             Pick("secondLine", SecondLines, fallback.SecondLine),
             Pick("align", Aligns, fallback.Align),
             Pick("wave", Waves, fallback.Wave),
             Pick("width", Widths, fallback.Width),
             Pick("controls", ControlModes, fallback.Controls),
-            Pick("whenPaused", PausedModes, fallback.WhenPaused));
+            Pick("whenPaused", PausedModes, fallback.WhenPaused),
+            PickBoolean("locked", fallback.Locked));
     }
 
     /// <summary>The same appearance with every field forced into its allowed values.</summary>
@@ -101,8 +103,9 @@ public sealed record CapsuleAppearance(
         ["width"] = Width,
         ["controls"] = Controls,
         ["whenPaused"] = WhenPaused,
+        ["locked"] = Locked,
     };
 
     public static int ClampOpacity(double value) =>
-        (int)Math.Round(Math.Clamp(value, MinOpacity, MaxOpacity));
+        (int)Math.Round(Math.Clamp(value, MinOpacity, MaxOpacity), MidpointRounding.AwayFromZero);
 }

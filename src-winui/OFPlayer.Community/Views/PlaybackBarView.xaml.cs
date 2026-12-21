@@ -7,6 +7,7 @@ using OFPlayer_WinUI.ViewModels;
 using OFPlayer.WinUI.Core.Playback;
 
 namespace OFPlayer_WinUI.Views;
+
 /// <summary>
 /// The persistent playback bar: what is playing, the transport, and the tools that
 /// belong to the playing track (lyrics, queue, output, volume, details, immersive).
@@ -38,25 +39,32 @@ public sealed partial class PlaybackBarView : UserControl
     private bool applyQueued;
     private readonly SymbolIcon playIcon = new(Symbol.Play);
     private bool presentationActive = true;
+
+    internal void SetChristmasAccent(bool active) =>
+        ChristmasHairline.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
+
     internal void SetPresentationActive(bool active)
     {
         presentationActive = active;
-        if (active)
-            Apply();
+        if (active) Apply();
         else
         {
             seekInteraction.Cancel();
             CancelTrackTransition();
         }
     }
-
+    private string cachedTrackLayout = "";
     private double cachedTrackDuration;
     private Microsoft.UI.Xaml.Shapes.Rectangle? seekTrackRect;
     private Microsoft.UI.Xaml.Controls.Primitives.Thumb? seekThumb;
+
     public event EventHandler? DetailsRequested;
+
     public event EventHandler? ImmersiveRequested;
+
     /// <summary>The shell navigates to the queue; the sidebar selection shows where it lives.</summary>
     public event EventHandler? QueueRequested;
+
     public PlaybackBarView()
     {
         InitializeComponent();
@@ -74,16 +82,8 @@ public sealed partial class PlaybackBarView : UserControl
         VolumeSlider.Unloaded += (_, _) => isAdjustingVolume = false;
         // The thumb's tooltip reads as a clock, the same as the position text it previews.
         SeekSlider.ThumbToolTipValueConverter = new PlaybackClockConverter();
-        BufferStatusLine.OpacityTransition = new ScalarTransition
-        {
-            Duration = TimeSpan.FromMilliseconds(167)
-        };
-        ActualThemeChanged += (_, _) =>
-        {
-            seekTrackRect = null;
-            seekThumb = null;
-            ApplyCachedTrack();
-        };
+        BufferStatusLine.OpacityTransition = new ScalarTransition { Duration = TimeSpan.FromMilliseconds(167) };
+        ActualThemeChanged += (_, _) => { cachedTrackLayout = ""; seekTrackRect = null; seekThumb = null; ApplyCachedTrack(); };
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
     }
@@ -92,6 +92,7 @@ public sealed partial class PlaybackBarView : UserControl
     {
         using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("PlaybackBarView.xaml.OnLoaded");
         viewModel = MainViewModel.Active;
+
         if (viewModel is null)
         {
             return;
@@ -116,8 +117,7 @@ public sealed partial class PlaybackBarView : UserControl
 
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs args)
     {
-        if (!presentationActive)
-            return;
+        if (!presentationActive) return;
         using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("PlaybackBarView.xaml.OnViewModelPropertyChanged");
         switch (args.PropertyName)
         {
@@ -128,10 +128,10 @@ public sealed partial class PlaybackBarView : UserControl
             case nameof(MainViewModel.CanPlay):
             case nameof(MainViewModel.CanSkip):
             case nameof(MainViewModel.PlaybackLabel):
-            case nameof(MainViewModel.RepeatMode):
-            case nameof(MainViewModel.RepeatModeLabel):
-            case nameof(MainViewModel.ShuffleEnabled):
             case nameof(MainViewModel.PlayModeLabel):
+            case nameof(MainViewModel.ShuffleLabel):
+            case nameof(MainViewModel.RepeatModeLabel):
+            case nameof(MainViewModel.RepeatPolicyStatus):
             case nameof(MainViewModel.OutputDeviceLabel):
             case nameof(MainViewModel.IsConnected):
             case nameof(MainViewModel.CurrentTrackDetail):
@@ -139,14 +139,11 @@ public sealed partial class PlaybackBarView : UserControl
             case nameof(MainViewModel.PlaybackArtist):
             case nameof(MainViewModel.IsPlaybackBuffering):
             case nameof(MainViewModel.IsLyricsVisible):
-            case "IsTogetherPlaybackActive":
-                if (applyQueued)
-                    break;
+                if (applyQueued) break;
                 applyQueued = DispatcherQueue.TryEnqueue(() =>
                 {
                     applyQueued = false;
-                    if (IsLoaded)
-                        Apply();
+                    if (IsLoaded) Apply();
                 });
                 break;
         }
@@ -154,8 +151,7 @@ public sealed partial class PlaybackBarView : UserControl
 
     private void Apply()
     {
-        if (!presentationActive)
-            return;
+        if (!presentationActive) return;
         using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("PlaybackBarView.xaml.Apply");
         if (viewModel is null)
         {
@@ -167,14 +163,17 @@ public sealed partial class PlaybackBarView : UserControl
         SeekSlider.Maximum = Math.Max(1, viewModel.Playback.DurationSeconds);
         if (seekInteraction.PreviewSeconds is null)
             SeekSlider.Value = Math.Clamp(viewModel.Playback.PositionSeconds, 0, SeekSlider.Maximum);
+
         SeekSlider.IsEnabled = SeekControlReady;
         VolumeSlider.IsEnabled = viewModel.IsConnected;
+
         if (!isAdjustingVolume && !sendingVolume && pendingVolume is null && viewModel.IsConnected)
         {
             VolumeSlider.Value = Math.Clamp(viewModel.Playback.Volume * 100.0, 0, 100);
         }
 
         updatingControls = false;
+
         var text = Localization.Get;
         PlayButton.IsEnabled = viewModel.CanPlay;
         BufferingRing.IsActive = viewModel.IsPlaybackBuffering;
@@ -182,11 +181,8 @@ public sealed partial class PlaybackBarView : UserControl
         ApplyBufferStatus();
         ToolTipService.SetToolTip(BufferingRing, viewModel.IsPlaybackBuffering ? text("player.buffering") : null);
         var symbol = viewModel.IsPlaying ? Symbol.Pause : Symbol.Play;
-        if (playIcon.Symbol != symbol)
-            playIcon.Symbol = symbol;
-        // While the other person controls a shared room, the disabled button says why.
-        var playLabel = text(viewModel.IsPlaying ? "player.pause" : "player.play");
-        SetLabel(PlayButton, playLabel);
+        if (playIcon.Symbol != symbol) playIcon.Symbol = symbol;
+        SetLabel(PlayButton, text(viewModel.IsPlaying ? "player.pause" : "player.play"));
         SetLabel(PreviousButton, text("player.previous"));
         SetLabel(NextButton, text("player.next"));
         SetLabel(LyricsButton, text(viewModel.IsLyricsVisible ? "player.lyrics.hide" : "player.lyrics"));
@@ -201,51 +197,70 @@ public sealed partial class PlaybackBarView : UserControl
         LyricsButton.IsEnabled = viewModel.IsConnected;
         QueueButton.IsEnabled = viewModel.IsConnected;
         // Lyrics on, the icon takes the accent; off, the button's own colour like its neighbours.
-        if (viewModel.IsLyricsVisible)
-            WindowTheme.Brush(LyricsIcon, "Foreground", "AccentTextFillColorPrimaryBrush");
-        else
-            LyricsIcon.ClearValue(StyleProperty);
-        ShuffleButton.IsEnabled = viewModel.IsConnected;
-        if (viewModel.ShuffleEnabled)
-            WindowTheme.Brush(ShuffleIcon, "Foreground", "AccentTextFillColorPrimaryBrush");
-        else
-            ShuffleIcon.ClearValue(StyleProperty);
-        SetLabel(ShuffleButton, text("player.mode.shuffle"));
+        if (viewModel.IsLyricsVisible) WindowTheme.Brush(LyricsIcon, "Foreground", "AccentTextFillColorPrimaryBrush");
+        else LyricsIcon.ClearValue(StyleProperty);
         PreviousButton.IsEnabled = viewModel.CanSkip;
         NextButton.IsEnabled = viewModel.CanSkip;
-        PlayModeButton.IsEnabled = viewModel.IsConnected;
-        // E8EE RepeatAll, E8ED RepeatOne, F5E7 RepeatOff.
+        ShuffleButton.IsEnabled = RepeatButton.IsEnabled = viewModel.IsConnected;
+        RepeatIcon.Visibility = Visibility.Visible;
+        PlayModeProgress.Visibility = Visibility.Collapsed;
+        PlayModeProgress.IsActive = false;
+        // E8EE RepeatAll, E8ED RepeatOne, F5E7 RepeatOff, E8B1 Shuffle.
+        // Show the current mode, including a restored preference, rather than
+        // leaving the button on the RepeatAll icon after every click.
         var modeGlyph = viewModel.RepeatMode switch
         {
             PlaybackOrder.RepeatOne => '\uE8ED',
             PlaybackOrder.RepeatNone => '\uF5E7',
             _ => '\uE8EE',
         };
-        if (PlayModeIcon.Glyph != modeGlyph.ToString())
-            PlayModeIcon.Glyph = modeGlyph.ToString();
-        ToolTipService.SetToolTip(PlayModeButton, viewModel.RepeatModeLabel);
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(PlayModeButton, Localization.Format("player.mode.named", ("mode", viewModel.RepeatModeLabel)));
+        RepeatIcon.Glyph = modeGlyph.ToString();
+        WindowTheme.Brush(ShuffleIcon, "Foreground", viewModel.ShuffleEnabled ? "AccentTextFillColorPrimaryBrush" : "TextFillColorSecondaryBrush");
+        WindowTheme.Brush(RepeatIcon, "Foreground", viewModel.RepeatMode != PlaybackOrder.RepeatNone ? "AccentTextFillColorPrimaryBrush" : "TextFillColorSecondaryBrush");
+        ShuffleIndicator.Visibility = viewModel.ShuffleEnabled ? Visibility.Visible : Visibility.Collapsed;
+        LyricsIndicator.Visibility = viewModel.IsLyricsVisible ? Visibility.Visible : Visibility.Collapsed;
+        SetLabel(ShuffleButton, viewModel.ShuffleLabel);
+        SetLabel(RepeatButton, viewModel.RepeatModeLabel);
         DeviceButton.IsEnabled = viewModel.IsConnected;
         DeviceLabel.Text = viewModel.OutputDeviceLabel;
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(DeviceButton, Localization.Format("player.output.named", ("device", viewModel.OutputDeviceLabel)));
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(DeviceButton,
+            Localization.Format("player.output.named", ("device", viewModel.OutputDeviceLabel)));
         UpdatePositionText();
         _ = UpdateTrackPresentationAsync();
     }
 
     // ---- cache track and recovery line ----
+
     private void CacheTrackSizeChanged(object sender, SizeChangedEventArgs args) => ApplyCachedTrack();
+
+    /// <summary>
+    /// Draws the unbuffered track and the cached ranges the native player reports, in the
+    /// slider's own track geometry: a range sits under the thumb positions it covers. Only
+    /// what was reported is drawn; holes stay holes and an unknown cache draws nothing.
+    /// </summary>
     private void ApplyCachedTrack()
     {
+        if (viewModel is null) return;
+        var (left, top, width, height, _) = SeekTrackGeometry();
+        var enabled = SeekSlider.IsEnabled;
+        var layout = FormattableString.Invariant($"{left:F1},{top:F1},{width:F1},{height:F1},{enabled}");
+        if (layout == cachedTrackLayout) return;
+        cachedTrackLayout = layout;
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(SeekSlider, string.Empty);
+
         CachedTrack.Children.Clear();
-        var geometry = SeekTrackGeometry();
-        var track = WindowTheme.Brush(new Microsoft.UI.Xaml.Shapes.Rectangle { Width = Math.Max(0, geometry.Width), Height = geometry.Height, RadiusX = 2, RadiusY = 2 }, "Fill", "ControlStrongFillColorDefaultBrush");
-        Canvas.SetLeft(track, geometry.Left);
-        Canvas.SetTop(track, geometry.Top);
+        if (width <= 0) return;
+        var radius = height / 2;
+        var track = WindowTheme.Brush(new Microsoft.UI.Xaml.Shapes.Rectangle
+        {
+            Width = width, Height = height, RadiusX = radius, RadiusY = radius,
+        }, "Fill", enabled ? "ControlStrongFillColorDefaultBrush" : "ControlStrongFillColorDisabledBrush");
+        Canvas.SetLeft(track, left); Canvas.SetTop(track, top);
         CachedTrack.Children.Add(track);
     }
 
     /// <summary>
-    /// Where the slider's track is inside <see cref = "CachedTrack"/>, and how far the thumb centre
+    /// Where the slider's track is inside <see cref="CachedTrack"/>, and how far the thumb centre
     /// stays from each end of it. Read from the slider's template so the layers cannot drift.
     /// </summary>
     private (double Left, double Top, double Width, double Height, double Inset) SeekTrackGeometry()
@@ -262,45 +277,43 @@ public sealed partial class PlaybackBarView : UserControl
             }
             catch (ArgumentException)
             {
-            // Not laid out together yet; the next size change draws it in place.
+                // Not laid out together yet; the next size change draws it in place.
             }
         }
-
         return (0, (CachedTrack.ActualHeight - 4) / 2, CachedTrack.ActualWidth, 4, inset);
     }
 
-    private static T? FindTemplatePart<T>(DependencyObject root, string name)
-        where T : FrameworkElement
+    private static T? FindTemplatePart<T>(DependencyObject root, string name) where T : FrameworkElement
     {
         var count = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(root);
         for (var index = 0; index < count; index++)
         {
             var child = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(root, index);
-            if (child is T match && match.Name == name)
-                return match;
-            if (FindTemplatePart<T>(child, name)is { } nested)
-                return nested;
+            if (child is T match && match.Name == name) return match;
+            if (FindTemplatePart<T>(child, name) is { } nested) return nested;
         }
-
         return null;
     }
 
+    /// <summary>
+    /// The line under the track. Routine catch-up is said only once it outlasts a short grace;
+    /// a lost connection or a spent recovery budget is said at once. The room's pause clears it
+    /// at once, and audio that moves again clears it when the native player says so.
+    /// </summary>
     private void ApplyBufferStatus()
     {
         BufferStatusRow.Visibility = Visibility.Collapsed;
+        BufferStatusLine.Opacity = 0;
+        BufferRetry.IsEnabled = false;
     }
 
-    private void RetryBuffering(object sender, RoutedEventArgs args)
-    {
-    }
+    private void RetryBuffering(object sender, RoutedEventArgs args) { }
 
     private void ApplyProgress()
     {
-        if (!presentationActive)
-            return;
+        if (!presentationActive) return;
         using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("PlaybackBarView.xaml.ApplyProgress");
-        if (viewModel is null)
-            return;
+        if (viewModel is null) return;
         seekInteraction.ObserveTrack(viewModel.Playback.ActiveTrackId);
         updatingControls = true;
         SeekSlider.Maximum = Math.Max(1, viewModel.Playback.DurationSeconds);
@@ -321,12 +334,10 @@ public sealed partial class PlaybackBarView : UserControl
     private void UpdatePositionText()
     {
         using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("PlaybackBarView.xaml.UpdatePositionText");
-        if (viewModel is null)
-            return;
+        if (viewModel is null) return;
         var position = seekInteraction.PreviewSeconds ?? viewModel.Playback.PositionSeconds;
         var text = $"{FormatTime(position)} / {FormatTime(viewModel.Playback.DurationSeconds)}";
-        if (PositionText.Text != text)
-            PositionText.Text = text;
+        if (PositionText.Text != text) PositionText.Text = text;
     }
 
     internal static string FormatTime(double seconds)
@@ -362,29 +373,24 @@ public sealed partial class PlaybackBarView : UserControl
         }
     }
 
-    private void ToggleShuffle(object sender, RoutedEventArgs args)
+    private void ToggleShuffle(object sender, RoutedEventArgs args) => viewModel?.ToggleShuffle();
+    private void CycleRepeatMode(object sender, RoutedEventArgs args) => viewModel?.CycleRepeatMode();
+    private void MetadataTapped(object sender, TappedRoutedEventArgs args) => args.Handled = true;
+    private void NowArtistClicked(object sender, RoutedEventArgs args)
     {
-        using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.BeginOperation("PlaybackBarView.xaml.ToggleShuffle");
-        viewModel?.ToggleShuffle();
+        if (viewModel is { CanNavigateLocalMetadata: true, CurrentTrackDetail: { } detail } model)
+            CatalogLinks.OpenArtists(NowArtist, detail.Artists, model);
     }
-
-    private void CycleRepeatMode(object sender, RoutedEventArgs args)
+    private async void NowAlbumClicked(object sender, RoutedEventArgs args)
     {
-        using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.BeginOperation("PlaybackBarView.xaml.CycleRepeatMode");
-        viewModel?.CycleRepeatMode();
-    }
-
-    private void CyclePlayMode(object sender, RoutedEventArgs args)
-    {
-        using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.BeginOperation("PlaybackBarView.xaml.CyclePlayMode");
-        viewModel?.CyclePlayMode();
+        if (viewModel is { CanNavigateLocalMetadata: true, CurrentTrackDetail: { } detail } model)
+            await model.NavigateToAlbumAsync(detail.Album);
     }
 
     private void NowPlayingTapped(object sender, Microsoft.UI.Xaml.Input.TappedRoutedEventArgs args)
     {
         using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.BeginOperation("PlaybackBarView.xaml.NowPlayingTapped");
-        if (viewModel?.Playback.ActiveTrackId is null)
-            return;
+        if (viewModel?.Playback.ActiveTrackId is null) return;
         DetailsRequested?.Invoke(this, EventArgs.Empty);
     }
 
@@ -403,326 +409,27 @@ public sealed partial class PlaybackBarView : UserControl
     private async void ToggleLyrics(object sender, RoutedEventArgs args)
     {
         using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.BeginOperation("PlaybackBarView.xaml.ToggleLyrics");
-        if (viewModel is not null)
-            await viewModel.ToggleLyricsAsync();
+        if (viewModel is not null) await viewModel.ToggleLyricsAsync();
     }
 
     private static void SetLabel(Control control, string label)
     {
-        if (ToolTipService.GetToolTip(control) as string != label)
-            ToolTipService.SetToolTip(control, label);
+        if (ToolTipService.GetToolTip(control) as string != label) ToolTipService.SetToolTip(control, label);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(control, label);
     }
 
     // ---- narrow bar: lesser tools move into the More menu ----
+
     private int toolTier = 2;
+
     private void BarSizeChanged(object sender, SizeChangedEventArgs args)
     {
         // 2: lyrics, queue, volume, immersive; 1: lyrics, volume, immersive; 0: volume only. The transport never yields.
         var tier = args.NewSize.Width >= 780 ? 2 : args.NewSize.Width >= 560 ? 1 : 0;
-        if (tier == toolTier)
-            return;
+        if (tier == toolTier) return;
         toolTier = tier;
         QueueButton.Visibility = tier == 2 ? Visibility.Visible : Visibility.Collapsed;
         var some = tier >= 1 ? Visibility.Visible : Visibility.Collapsed;
         LyricsButton.Visibility = ImmersiveButton.Visibility = some;
     }
-
-    private bool SeekControlReady => viewModel is { } model && (model.CanPlay);
-
-    private void SeekChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs args)
-    {
-        using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("PlaybackBarView.xaml.SeekChanged");
-        if (updatingControls || viewModel is null || !SeekControlReady || viewModel.Playback.ActiveTrackId is not string trackId)
-            return;
-        seekInteraction.Change(trackId, args.NewValue);
-        if (seekInteraction.PreviewSeconds is null)
-        {
-            ApplyProgress();
-            return;
-        }
-
-        seekPreviewChanges++;
-        UpdatePositionText();
-        QueueSeekDispatch();
-    }
-
-    private void SeekPointerPressed(object sender, PointerRoutedEventArgs args)
-    {
-        using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("PlaybackBarView.xaml.SeekPointerPressed");
-        if (viewModel is null || !SeekControlReady || viewModel.Playback.ActiveTrackId is not string trackId)
-            return;
-        seekInteraction.BeginPointer(trackId, SeekSlider.Value);
-        seekPreviewChanges = 0;
-        OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Mark("playback.seek.pointer.begin");
-    }
-
-    private void SeekPointerCaptureLost(object sender, PointerRoutedEventArgs args)
-    {
-        using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("PlaybackBarView.xaml.SeekPointerCaptureLost");
-        if (!seekInteraction.PointerActive)
-            return;
-        seekInteraction.EndPointer(viewModel?.Playback.ActiveTrackId);
-        OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Mark("playback.seek.pointer.end", new { previewChanges = seekPreviewChanges, seconds = seekInteraction.PreviewSeconds });
-        QueueSeekDispatch();
-    }
-
-    private void SeekPointerCanceled(object sender, PointerRoutedEventArgs args)
-    {
-        using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("PlaybackBarView.xaml.SeekPointerCanceled");
-        seekInteraction.Cancel();
-        ApplyProgress();
-    }
-
-    private void SeekKeyDown(object sender, KeyRoutedEventArgs args)
-    {
-        if (args.Key != Windows.System.VirtualKey.Escape || !seekInteraction.CancelPendingInput())
-            return;
-        args.Handled = true;
-        ApplyProgress();
-    }
-
-    private void QueueSeekDispatch()
-    {
-        using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("PlaybackBarView.xaml.QueueSeekDispatch");
-        if (seekDispatchQueued || seekInteraction.PointerActive)
-            return;
-        // Track clicks can raise ValueChanged before the handled PointerPressed.
-        // Let that routed event finish before deciding whether this is a commit.
-        seekDispatchQueued = DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
-        {
-            seekDispatchQueued = false;
-            _ = CommitSeekAsync();
-        });
-    }
-
-    private async Task CommitSeekAsync()
-    {
-        using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("PlaybackBarView.xaml.CommitSeekAsync");
-        if (!IsLoaded || viewModel is null || !SeekControlReady)
-        {
-            seekInteraction.Cancel();
-            return;
-        }
-
-        seekInteraction.ObserveTrack(viewModel.Playback.ActiveTrackId);
-        var request = seekInteraction.TakePending();
-        if (request is null)
-            return;
-        using var operation = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.BeginOperation("playback.seek.commit");
-        OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Mark("playback.seek.commit", new { request.Id, request.Seconds });
-        try
-        {
-            await viewModel.SeekAsync(request.Seconds);
-        }
-        finally
-        {
-            // MainViewModel posts the authoritative reply onto this UI queue.
-            // Release the preview after that post, so old progress cannot snap
-            // the thumb back between mouse-up and acknowledgement.
-            if (!DispatcherQueue.TryEnqueue(() =>
-            {
-                seekInteraction.Complete(request);
-                if (!IsLoaded)
-                    return;
-                ApplyProgress();
-                QueueSeekDispatch();
-            }))
-                seekInteraction.Complete(request);
-        }
-    }
-
-    private async void VolumeChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs args)
-    {
-        using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("PlaybackBarView.xaml.VolumeChanged");
-        if (updatingControls || viewModel?.IsConnected != true)
-        {
-            return;
-        }
-
-        await QueueVolumeAsync(args.NewValue / 100.0);
-    }
-
-    private async Task QueueVolumeAsync(double volume)
-    {
-        using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("PlaybackBarView.xaml.QueueVolumeAsync");
-        pendingVolume = volume;
-        if (sendingVolume)
-            return;
-        sendingVolume = true;
-        try
-        {
-            while (pendingVolume is double next && viewModel?.IsConnected == true)
-            {
-                pendingVolume = null;
-                await viewModel.SetVolumePersistedAsync(next);
-            }
-        }
-        finally
-        {
-            pendingVolume = null;
-            sendingVolume = false;
-        }
-    }
-
-    private void VolumePointerPressed(object sender, PointerRoutedEventArgs args) => isAdjustingVolume = true;
-    private async void VolumePointerCaptureLost(object sender, PointerRoutedEventArgs args)
-    {
-        using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("PlaybackBarView.xaml.VolumePointerCaptureLost");
-        if (!isAdjustingVolume)
-        {
-            return;
-        }
-
-        isAdjustingVolume = false;
-        if (viewModel is not null)
-        {
-            await QueueVolumeAsync(VolumeSlider.Value / 100.0);
-        }
-    }
-
-    // ---- More menu ----
-    private async Task OpenListeningStatsAsync()
-    {
-        using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("PlaybackBarView.xaml.OpenListeningStatsAsync");
-        if (viewModel is null)
-        {
-            return;
-        }
-
-        // Fetch first, then show: the dialog renders synchronously from the snapshot.
-        var dialog = new ListeningStatsDialog
-        {
-            XamlRoot = XamlRoot
-        };
-        dialog.Initialize(viewModel.LoadStatsSnapshotAsync);
-        await dialog.ShowAsync();
-    }
-
-    private void OpenMoreMenu(object sender, RoutedEventArgs args)
-    {
-        using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.BeginOperation("PlaybackBarView.xaml.OpenMoreMenu");
-        if (viewModel is null)
-        {
-            return;
-        }
-
-        var text = Localization.Get;
-        var flyout = new MenuFlyout();
-        MenuFlyoutItem Item(string label, string glyph, Action action)
-        {
-            var item = new MenuFlyoutItem
-            {
-                Text = label,
-                Icon = new FontIcon
-                {
-                    Glyph = glyph
-                }
-            };
-            item.Click += (_, _) => action();
-            return item;
-        }
-
-        // Tools the bar had no room for keep their place here, in the bar's order.
-        if (toolTier < 1)
-            flyout.Items.Add(Item(text(viewModel.IsLyricsVisible ? "player.lyrics.hide" : "player.lyrics"), "\uED1E", () => ToggleLyrics(this, new RoutedEventArgs())));
-        if (toolTier < 2)
-            flyout.Items.Add(Item(text("player.queue"), "\uE8FD", () => QueueRequested?.Invoke(this, EventArgs.Empty)));
-        if (toolTier < 1)
-            flyout.Items.Add(Item(text("player.immersive"), "\uE740", () => ImmersiveRequested?.Invoke(this, EventArgs.Empty)));
-        // The bar has no button for details: the playing song opens them, and this is the keyboard way.
-        flyout.Items.Add(Item(text("player.details"), "\uE946", () => DetailsRequested?.Invoke(this, EventArgs.Empty)));
-        flyout.Items.Add(new MenuFlyoutSeparator());
-        var stats = new MenuFlyoutItem
-        {
-            Text = text("player.stats")
-        };
-        stats.Click += async (_, _) => await OpenListeningStatsAsync();
-        flyout.Items.Add(stats);
-        // Desktop lyric capsule: a separate always-on-top window.
-        var capsule = new ToggleMenuFlyoutItem
-        {
-            Text = text("player.capsule"),
-            IsChecked = CapsuleWindow.IsOpen,
-        };
-        capsule.Click += (_, _) =>
-        {
-            if (CapsuleWindow.IsOpen)
-            {
-                CapsuleWindow.HideIfOpen();
-            }
-            else
-            {
-                CapsuleWindow.ShowOrActivate();
-            }
-        };
-        flyout.Items.Add(capsule);
-        flyout.ShowAt(BarMoreButton);
-    }
-
-    private async void OpenDevices(object sender, RoutedEventArgs args)
-    {
-        using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.BeginOperation("PlaybackBarView.xaml.OpenDevices");
-        if (viewModel is null)
-        {
-            return;
-        }
-
-        // Open at once from the known list and refresh it for the next open; only
-        // the very first open waits, because there is nothing to show yet.
-        if (viewModel.OutputDevices.Count == 0)
-            await viewModel.RefreshOutputDevicesAsync();
-        else
-            _ = viewModel.RefreshOutputDevicesAsync();
-        var flyout = new MenuFlyout();
-        AddDeviceItems(flyout.Items);
-        flyout.ShowAt(DeviceButton, new Microsoft.UI.Xaml.Controls.Primitives.FlyoutShowOptions { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.RightEdgeAlignedBottom, });
-    }
-
-    private void AddDeviceItems(IList<MenuFlyoutItemBase> items)
-    {
-        if (viewModel is not { } model)
-            return;
-        var systemDefault = new RadioMenuFlyoutItem
-        {
-            Text = Localization.Get("player.output.system"),
-            GroupName = "output-device",
-            IsChecked = model.OutputUsesSystemDefault,
-        };
-        systemDefault.Click += async (_, _) => await model.SetOutputDeviceAsync(null);
-        items.Add(systemDefault);
-        var activeId = model.ActiveOutputDeviceId;
-        foreach (var device in model.OutputDevices)
-        {
-            // Default-only engines expose a virtual endpoint for status, not a
-            // second physical choice. The localized system-default row above
-            // already represents it (and remains valid when the engine changes).
-            if (device.Id is "wasapi-exclusive:default" or "xaudio2:default")
-                continue;
-            var item = new RadioMenuFlyoutItem
-            {
-                Text = device.DisplayName,
-                GroupName = "output-device",
-                IsChecked = !model.OutputUsesSystemDefault && device.Id == activeId,
-            };
-            var deviceId = device.Id;
-            item.Click += async (_, _) => await model.SetOutputDeviceAsync(deviceId);
-            items.Add(item);
-        }
-
-        items.Add(new MenuFlyoutSeparator());
-        var recover = new MenuFlyoutItem
-        {
-            Text = Localization.Get("player.output.restart")
-        };
-        recover.Click += async (_, _) => await model.RecoverOutputAsync();
-        items.Add(recover);
-    }
-}
-
-/// <summary>Shows the seek thumb's value as a clock rather than raw seconds.</summary>
-internal sealed partial class PlaybackClockConverter : Microsoft.UI.Xaml.Data.IValueConverter
-{
-    public object Convert(object value, Type targetType, object parameter, string language) => PlaybackBarView.FormatTime(value is double seconds ? seconds : 0);
-    public object ConvertBack(object value, Type targetType, object parameter, string language) => throw new NotSupportedException();
 }

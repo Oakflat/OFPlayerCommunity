@@ -5,13 +5,13 @@ using OFPlayer_WinUI.Models;
 using OFPlayer_WinUI.Services;
 
 namespace OFPlayer_WinUI.ViewModels;
+
 /// <summary>
 /// N3 lyrics panel: resolve / bind / clear / reparse for the active track plus
 /// a synchronized line list. Rendering stays native in the main window; the
-/// animated Vue renderer lives in the WebView2 immersive window (per the
-/// migration plan: avoid interleaving native controls with WebView surfaces).
+/// native immersive overlay renders its own presentation from the same timeline.
 ///
-/// R4-3: rows are now grouped display lines produced by <see cref = "LyricTimeline"/>
+/// R4-3: rows are now grouped display lines produced by <see cref="LyricTimeline"/>
 /// (same rule as the old front-end `createLyricPlayerLines`), so bilingual LRC
 /// files no longer render as duplicated rows, and romanization/end-time/offset
 /// survive the trip from the host instead of being dropped.
@@ -26,13 +26,16 @@ public sealed partial class MainViewModel
     private int lyricsRequestGeneration;
     private readonly HashSet<int> activeLyricIndices = new();
     private readonly List<LyricTimeline.DisplayLine> lyricTimeline = new();
-    /// <summary>Bumped on every mutation of the lyric data; lets Web surfaces detect
+
+    /// <summary>Bumped on every mutation of the lyric data; lets Native surfaces detect
     /// same-track edits (bind/clear/reparse) which a trackId check cannot see.</summary>
     private int lyricsVersion;
+
     public ObservableCollection<LyricLineRow> LyricsLines { get; } = new();
 
     /// <summary>Raised on the UI thread when line emphasis changes; carries the primary active line.</summary>
     public event Action<LyricLineRow?>? ActiveLyricsChanged;
+
     public bool IsLyricsVisible
     {
         get => isLyricsVisible;
@@ -42,21 +45,39 @@ public sealed partial class MainViewModel
         }
     }
 
-    public string LyricsStatusText { get => lyricsStatusText; private set => SetProperty(ref lyricsStatusText, value); }
-    public string LyricsSourceText { get => lyricsSourceText; private set => SetProperty(ref lyricsSourceText, value); }
+    public string LyricsStatusText
+    {
+        get => lyricsStatusText;
+        private set => SetProperty(ref lyricsStatusText, value);
+    }
+
+    public string LyricsSourceText
+    {
+        get => lyricsSourceText;
+        private set => SetProperty(ref lyricsSourceText, value);
+    }
+
     /// <summary>LRC tags (ti/ar/al/by/offset) summarized for the panel header.</summary>
-    public string LyricsMetaText { get => lyricsMetaText; private set => SetProperty(ref lyricsMetaText, value); }
+    public string LyricsMetaText
+    {
+        get => lyricsMetaText;
+        private set => SetProperty(ref lyricsMetaText, value);
+    }
+
     public bool HasLyricsLines => LyricsLines.Count > 0;
+
     /// <summary>
-    /// Monotonic version of the current lyric payload. Web surfaces compare this to
+    /// Monotonic version of the current lyric payload. Native surfaces compare this to
     /// detect a same-track edit; the pair (trackId, lyricsVersion) is the broadcast key.
     /// </summary>
     public int LyricsVersion => lyricsVersion;
+
     /// <summary>Track the current lyric payload belongs to (null when none).</summary>
     public string? ActiveLyricsTrackId => lyricsTrackId;
 
     /// <summary>Raised after the active track's lyrics change, including same-track edits.</summary>
     public event Action? LyricsChanged;
+
     public async Task ToggleLyricsAsync()
     {
         using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("MainViewModel.Lyrics.ToggleLyricsAsync");
@@ -66,6 +87,7 @@ public sealed partial class MainViewModel
         }
 
         IsLyricsVisible = !IsLyricsVisible;
+
         if (IsLyricsVisible)
         {
             await ReloadLyricsAsync(playback.PositionSeconds);
@@ -79,9 +101,10 @@ public sealed partial class MainViewModel
         var activeClient = client;
         var trackId = playback.ActiveTrackId;
         var generation = ++lyricsRequestGeneration;
-        var sourceGeneration = remotePlayGeneration;
-        var togetherScope = PlaybackPresentationScope;
-        bool Current() => generation == lyricsRequestGeneration && activeClient == client && trackId == playback.ActiveTrackId && sourceGeneration == remotePlayGeneration && togetherScope == PlaybackPresentationScope;
+        var sourceGeneration = remotePlaybackGeneration;
+        bool Current() => generation == lyricsRequestGeneration && activeClient == client
+            && trackId == playback.ActiveTrackId && sourceGeneration == remotePlaybackGeneration;
+
         if (activeClient is null)
         {
             return;
@@ -95,9 +118,9 @@ public sealed partial class MainViewModel
 
         try
         {
-            var result = await ResolvePlaybackLyricsAsync(trackId, positionSeconds);
-            if (!Current())
-                return;
+            var result = await ResolveBasePlaybackLyricsAsync(trackId, positionSeconds);
+            if (!Current()) return;
+
             if (result.ValueKind != JsonValueKind.Object)
             {
                 ClearLyricsView(Localization.Get("lyrics.none"), Current);
@@ -108,16 +131,15 @@ public sealed partial class MainViewModel
             var kind = ReadString(result, "kind") ?? string.Empty;
             var sourcePath = ReadString(result, "sourcePath") ?? string.Empty;
             var meta = BuildLyricsMeta(result);
-            var rawLines = result.TryGetProperty("lines", out var lines) ? LyricHostPayload.ParseLines(lines) : Array.Empty<LyricTimeline.InputLine>();
+
+            var rawLines = result.TryGetProperty("lines", out var lines)
+                ? LyricHostPayload.ParseLines(lines)
+                : Array.Empty<LyricTimeline.InputLine>();
+
             // Group before marshalling: bilingual entries collapse into one row here,
             // so the UI thread only ever receives display-ready rows.
-            var timeline = LyricTimeline.CreateDisplayLines(rawLines, disableBilingualGrouping: ReadString(result, "source") == "sidecar-ttml");
-            var rows = new List<LyricLineRow>(timeline.Count);
-            foreach (var line in timeline)
-            {
-                rows.Add(new LyricLineRow(line.Index, line.Text, line.Translation, false) { Roman = line.Roman, Words = line.Words, IsBackground = line.IsBackground, IsDuet = line.IsDuet, Agent = line.Agent, StartSeconds = line.StartSeconds, EndSeconds = line.EndSeconds, });
-            }
-
+            var timeline = LyricTimeline.CreateDisplayLines(rawLines,
+                disableBilingualGrouping: ReadString(result, "source") == "sidecar-ttml");
             post(() =>
             {
                 // Drop a late response that lost its track to a newer request.
@@ -126,27 +148,12 @@ public sealed partial class MainViewModel
                     return;
                 }
 
-                lyricsTrackId = trackId;
-                activeLyricIndices.Clear();
-                lyricTimeline.Clear();
-                lyricTimeline.AddRange(timeline);
-                LyricsLines.Clear();
-                foreach (var row in rows)
-                {
-                    LyricsLines.Add(row);
-                }
-
                 var unsynced = kind == "unsynced";
-                LyricsStatusText = ReadString(result, "reason") == "together-lyrics-unavailable" ? Localization.Get("lyrics.togetherUnavailable") : rows.Count == 0 ? Localization.Get("lyrics.none") : (unsynced ? Localization.Get("lyrics.unsynced") : string.Empty);
-                LyricsSourceText = sourcePath;
+                LyricsStatusText = timeline.Count == 0
+                    ? Localization.Get("lyrics.none")
+                    : (unsynced ? Localization.Get("lyrics.unsynced") : string.Empty);
                 LyricsMetaText = meta;
-                RaisePropertyChanged(nameof(HasLyricsLines));
-                UpdateActiveLyricLine(positionSeconds);
-                // Same-track edits must broadcast: bump the version and notify every
-                // surface (the Web renderer included) without waiting for a track change.
-                lyricsVersion++;
-                RaisePropertyChanged(nameof(LyricsVersion));
-                LyricsChanged?.Invoke();
+                SetBaseLyrics(trackId, sourcePath, timeline, positionSeconds);
             });
         }
         catch (Exception error)
@@ -163,6 +170,7 @@ public sealed partial class MainViewModel
     private static string BuildLyricsMeta(JsonElement result)
     {
         var parts = new List<string>();
+
         void Append(string label, string? value)
         {
             if (!string.IsNullOrWhiteSpace(value))
@@ -176,7 +184,9 @@ public sealed partial class MainViewModel
         Append(Localization.Get("lyrics.meta.album"), ReadString(result, "album"));
         Append(Localization.Get("lyrics.meta.by"), ReadString(result, "by"));
         Append(Localization.Get("lyrics.meta.language"), ReadString(result, "language"));
+
         var offset = ReadNumber(result, "offsetMs");
+
         if (offset is { } value2 && Math.Abs(value2) >= 1)
         {
             // The old client parsed but never applied offsetMs; surface it so the
@@ -198,7 +208,10 @@ public sealed partial class MainViewModel
 
         try
         {
-            await client.SendAsync("desktop_catalog_update_track", new { trackId = playback.ActiveTrackId, patch = new { lyricsPath = path } }, CancellationToken.None);
+            await client.SendAsync(
+                "desktop_catalog_update_track",
+                new { trackId = playback.ActiveTrackId, patch = new { lyricsPath = path } },
+                CancellationToken.None);
             await ReloadLyricsAsync(playback.PositionSeconds);
             post(() =>
             {
@@ -223,7 +236,10 @@ public sealed partial class MainViewModel
 
         try
         {
-            await client.SendAsync("desktop_catalog_update_track", new { trackId = playback.ActiveTrackId, patch = new { lyricsPath = string.Empty } }, CancellationToken.None);
+            await client.SendAsync(
+                "desktop_catalog_update_track",
+                new { trackId = playback.ActiveTrackId, patch = new { lyricsPath = string.Empty } },
+                CancellationToken.None);
             await ReloadLyricsAsync(playback.PositionSeconds);
             post(() =>
             {
@@ -238,19 +254,23 @@ public sealed partial class MainViewModel
     }
 
     public Task ReparseLyricsAsync() => ReloadLyricsAsync(playback.PositionSeconds);
+
     /// <summary>Click a lyric line to seek (same as the immersive page).</summary>
     public async Task SeekToLyricLineAsync(LyricLineRow row)
     {
         using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("MainViewModel.Lyrics.SeekToLyricLineAsync");
+
         // Look the row up by identity in the *display* list: after grouping, a row's
         // Index is the raw LRC index and no longer addresses the display collection.
         var slot = LyricsLines.IndexOf(row);
+
         if (slot < 0 || slot >= lyricTimeline.Count)
         {
             return;
         }
 
         var start = lyricTimeline[slot].StartSeconds;
+
         if (start is not null)
         {
             await SeekAsync(start.Value);
@@ -261,6 +281,7 @@ public sealed partial class MainViewModel
     private void UpdateActiveLyricLine(double positionSeconds)
     {
         using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("MainViewModel.Lyrics.UpdateActiveLyricLine");
+
         if (LyricsLines.Count == 0 || !IsLyricsVisible)
         {
             return;
@@ -268,8 +289,7 @@ public sealed partial class MainViewModel
 
         var primary = LyricTimeline.FindActiveIndex(lyricTimeline, positionSeconds);
         var next = new HashSet<int>();
-        if (primary >= 0)
-            next.Add(primary);
+        if (primary >= 0) next.Add(primary);
         if (lyricTimeline.Any(line => line.IsBackground || line.IsDuet))
         {
             var positionMs = LyricTimeline.ToMs(positionSeconds);
@@ -291,7 +311,6 @@ public sealed partial class MainViewModel
                 changed = true;
             }
         }
-
         activeLyricIndices.Clear();
         activeLyricIndices.UnionWith(next);
         if (changed)
@@ -303,20 +322,10 @@ public sealed partial class MainViewModel
         using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("MainViewModel.Lyrics.ClearLyricsView");
         post(() =>
         {
-            if (isCurrent?.Invoke() == false)
-                return;
-            lyricsTrackId = null;
-            activeLyricIndices.Clear();
-            lyricTimeline.Clear();
-            LyricsLines.Clear();
+            if (isCurrent?.Invoke() == false) return;
             LyricsStatusText = status;
-            LyricsSourceText = string.Empty;
             LyricsMetaText = string.Empty;
-            RaisePropertyChanged(nameof(HasLyricsLines));
-            // Clearing is also a same-track change: bind/clear must reach Web surfaces.
-            lyricsVersion++;
-            RaisePropertyChanged(nameof(LyricsVersion));
-            LyricsChanged?.Invoke();
+            SetBaseLyrics(null, string.Empty, Array.Empty<LyricTimeline.DisplayLine>(), playback.PositionSeconds);
         });
     }
 }

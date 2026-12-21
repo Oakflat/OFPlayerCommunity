@@ -1,7 +1,8 @@
-use crate::{
-    audio_formats,
-    metadata::{self, ParseAudioMetadataRequest, ParsedAudioMetadata},
-};
+#[cfg(test)]
+use crate::metadata::{self, ParseAudioMetadataRequest};
+use crate::{audio_formats, metadata::ParsedAudioMetadata};
+#[cfg(test)]
+use rodio::Decoder;
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use serde_json::json;
@@ -11,7 +12,6 @@ use std::{
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
-    time::Instant,
 };
 use uuid::Uuid;
 
@@ -56,6 +56,9 @@ pub struct PreparedTrackImport {
     pub is_favorite: bool,
     pub title: String,
     pub artist: String,
+    pub artists: Vec<String>,
+    pub modified_at_ms: Option<i64>,
+    pub created_at_ms: Option<i64>,
     pub album_artist: String,
     pub album: String,
     pub genre: String,
@@ -107,14 +110,23 @@ pub struct ScannedAudioFile {
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct PrepareTrackImportsDiagnostics {
-    pub copy_ms: u64,
+    #[cfg(test)]
     pub metadata_ms: u64,
     pub metadata_fallback_count: usize,
+    pub skipped_count: usize,
 }
 
 #[derive(Debug)]
+pub struct SkippedTrackImport {
+    pub file_name: String,
+    pub reason: String,
+}
+
+#[cfg(test)]
+#[derive(Debug)]
 pub struct PrepareTrackImportsReport {
     pub tracks: Vec<PreparedTrackImport>,
+    pub skipped_files: Vec<SkippedTrackImport>,
     pub diagnostics: PrepareTrackImportsDiagnostics,
 }
 
@@ -134,6 +146,7 @@ pub struct ScanAudioFilesDiagnostics {
 #[derive(Debug)]
 pub struct ScanAudioFilesReport {
     pub files: Vec<ScannedAudioFile>,
+    pub stats: crate::fast_index::ScanStats,
     pub diagnostics: ScanAudioFilesDiagnostics,
 }
 
@@ -148,6 +161,7 @@ pub struct ScanAudioFilesProgress {
     pub current_path: String,
 }
 
+#[cfg(test)]
 pub fn prepare_track_imports_with_progress<F>(
     request: PrepareTrackImportsRequest,
     mut on_progress: F,
@@ -155,30 +169,90 @@ pub fn prepare_track_imports_with_progress<F>(
 where
     F: FnMut(PrepareTrackImportsProgress),
 {
+    use std::time::Instant;
     let total = request.files.len();
     let mut diagnostics = PrepareTrackImportsDiagnostics::default();
     let mut prepared_tracks = Vec::with_capacity(total);
+    const MAX_REPORTED_SKIPPED_FILES: usize = 20;
+    let mut skipped_files = Vec::new();
 
     for (index, file) in request.files.into_iter().enumerate() {
         let original_path = file
             .original_path
             .filter(|value| !value.trim().is_empty())
             .unwrap_or_else(|| file.source_path.clone());
-        let indexed_file = resolve_indexed_file(file.source_path, file.file_name)?;
+        let unavailable_name = file.file_name.clone().unwrap_or_else(|| {
+            Path::new(&file.source_path)
+                .file_name()
+                .map(|name| name.to_string_lossy().to_string())
+                .unwrap_or_else(|| String::from("音频文件"))
+        });
+        let indexed_file = match resolve_indexed_file(&file.source_path, file.file_name) {
+            Ok(indexed_file) => indexed_file,
+            Err(_) => {
+                diagnostics.skipped_count += 1;
+                if skipped_files.len() < MAX_REPORTED_SKIPPED_FILES {
+                    skipped_files.push(SkippedTrackImport {
+                        file_name: unavailable_name.clone(),
+                        reason: String::from("文件不可读取"),
+                    });
+                }
+                on_progress(PrepareTrackImportsProgress {
+                    processed: index + 1,
+                    total,
+                    current_file: unavailable_name,
+                });
+                continue;
+            }
+        };
         let current_file = indexed_file.file_name.clone();
+        let indexed_path = Path::new(&indexed_file.indexed_path);
         let metadata_started_at = Instant::now();
         let metadata_request = ParseAudioMetadataRequest {
             path: indexed_file.indexed_path.clone(),
             file_name: Some(indexed_file.file_name.clone()),
         };
-        let metadata = match metadata::parse_audio_metadata(metadata_request) {
+        let decoder_error = if audio_formats::is_dsd_audio_path(indexed_path) {
+            None
+        } else {
+            fs::File::open(indexed_path)
+                .map_err(|_| ())
+                .and_then(|file| Decoder::try_from(file).map_err(|_| ()))
+                .and_then(|mut decoder| decoder.next().ok_or(()))
+                .err()
+                .map(|_| "格式或音频编码无法播放")
+        };
+        let metadata = match decoder_error {
+            Some(reason) => Err(reason.to_string()),
+            None => match metadata::parse_audio_metadata(metadata_request) {
+                Ok(metadata) => Ok(metadata),
+                Err(error) if error.recoverable => {
+                    diagnostics.metadata_fallback_count += 1;
+                    Ok(metadata::create_fallback_audio_metadata(
+                        indexed_path,
+                        Some(&indexed_file.file_name),
+                    ))
+                }
+                Err(_) => Err("音频文件损坏或格式不受支持".to_string()),
+            },
+        };
+        let metadata = match metadata {
             Ok(metadata) => metadata,
-            Err(_error) => {
-                diagnostics.metadata_fallback_count += 1;
-                metadata::create_fallback_audio_metadata(
-                    Path::new(&indexed_file.indexed_path),
-                    Some(&indexed_file.file_name),
-                )
+            Err(reason) => {
+                diagnostics.skipped_count += 1;
+                if skipped_files.len() < MAX_REPORTED_SKIPPED_FILES {
+                    skipped_files.push(SkippedTrackImport {
+                        file_name: indexed_file.file_name,
+                        reason,
+                    });
+                }
+                diagnostics.metadata_ms += elapsed_ms(metadata_started_at);
+                on_progress(PrepareTrackImportsProgress {
+                    processed: index + 1,
+                    total,
+                    current_file,
+                });
+                continue;
             }
         };
         diagnostics.metadata_ms += elapsed_ms(metadata_started_at);
@@ -189,6 +263,7 @@ where
             &original_path,
             indexed_file,
             metadata,
+            None,
         ));
 
         on_progress(PrepareTrackImportsProgress {
@@ -200,29 +275,50 @@ where
 
     Ok(PrepareTrackImportsReport {
         tracks: prepared_tracks,
+        skipped_files,
         diagnostics,
     })
 }
 
 pub fn scan_audio_files_with_progress<F>(
     request: ScanDirectoriesRequest,
-    mut on_progress: F,
+    on_progress: F,
 ) -> Result<ScanAudioFilesReport, String>
 where
     F: FnMut(ScanAudioFilesProgress),
 {
-    let mut queue: VecDeque<PathBuf> = request
+    scan_audio_files_cancellable(
+        request,
+        &std::sync::atomic::AtomicBool::new(false),
+        on_progress,
+    )
+}
+
+pub fn scan_audio_files_cancellable(
+    request: ScanDirectoriesRequest,
+    cancel: &std::sync::atomic::AtomicBool,
+    mut on_progress: impl FnMut(ScanAudioFilesProgress),
+) -> Result<ScanAudioFilesReport, String> {
+    let mut queue: VecDeque<_> = request
         .directories
         .into_iter()
         .map(|directory| PathBuf::from(directory.trim()))
         .filter(|directory| directory.is_dir())
+        .map(|directory| {
+            let canonical = directory.canonicalize().ok();
+            (directory, canonical)
+        })
         .collect();
     let mut found_files = Vec::new();
+    let mut stats = crate::fast_index::ScanStats::new();
     let mut diagnostics = ScanAudioFilesDiagnostics::default();
     let mut directories_processed = 0usize;
     let mut entry_progress_tick = 0usize;
 
-    while let Some(directory) = queue.pop_front() {
+    'scan: while let Some((directory, canonical)) = queue.pop_front() {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            break;
+        }
         if is_managed_storage_dir(&directory) {
             continue;
         }
@@ -239,6 +335,9 @@ where
         let directory_entry_total = entries.len();
 
         for (entry_index, entry) in entries.into_iter().enumerate() {
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                break 'scan;
+            }
             let path = entry.path();
             diagnostics.entries_scanned += 1;
             entry_progress_tick += 1;
@@ -247,17 +346,35 @@ where
             })?;
 
             if file_type.is_dir() {
-                queue.push_back(path);
+                let canonical = canonical.as_ref().map(|root| root.join(entry.file_name()));
+                queue.push_back((path, canonical));
             } else if file_type.is_file() && is_supported_audio_file(&path) {
                 let file_name = path
                     .file_name()
                     .map(|name| name.to_string_lossy().to_string())
                     .unwrap_or_else(|| String::from("track"));
 
-                found_files.push(ScannedAudioFile {
-                    path: path.to_string_lossy().to_string(),
-                    file_name,
-                });
+                let canonical_path = canonical
+                    .as_ref()
+                    .map(|root| root.join(entry.file_name()).to_string_lossy().into_owned());
+                let path = path.to_string_lossy().into_owned();
+                let stamp = entry
+                    .metadata()
+                    .ok()
+                    .and_then(|stat| crate::file_tracking::stamp(&stat));
+                let stat = crate::fast_index::ScannedStat {
+                    canonical_path,
+                    stamp,
+                };
+                let key = crate::fast_index::scan_key(&path);
+                if let Some(canonical) = &stat.canonical_path {
+                    let canonical_key = crate::fast_index::scan_key(canonical);
+                    if canonical_key != key {
+                        stats.insert(canonical_key, stat.clone());
+                    }
+                }
+                stats.insert(key, stat);
+                found_files.push(ScannedAudioFile { path, file_name });
             }
 
             if entry_progress_tick >= 96 {
@@ -290,12 +407,13 @@ where
     found_files.sort_by(|left, right| left.path.cmp(&right.path));
     Ok(ScanAudioFilesReport {
         files: found_files,
+        stats,
         diagnostics,
     })
 }
 
-fn resolve_indexed_file(
-    source_path: String,
+pub(crate) fn resolve_indexed_file(
+    source_path: &str,
     file_name: Option<String>,
 ) -> Result<IndexedFileResult, String> {
     let source_path = PathBuf::from(source_path.trim());
@@ -322,12 +440,13 @@ fn resolve_indexed_file(
     })
 }
 
-fn create_prepared_track_import(
+pub(crate) fn create_prepared_track_import(
     library_id: &str,
     library_order: u32,
     original_path: &str,
     indexed_file: IndexedFileResult,
     metadata: ParsedAudioMetadata,
+    dates: Option<(Option<i64>, Option<i64>)>,
 ) -> PreparedTrackImport {
     let title = sanitize_track_title(&metadata.title, &indexed_file.file_name);
     let artist = metadata.artist.trim().to_string();
@@ -339,6 +458,15 @@ fn create_prepared_track_import(
         is_favorite: false,
         title: title.clone(),
         artist: artist.clone(),
+        artists: metadata.artists,
+        modified_at_ms: dates.map(|(modified, _)| modified).unwrap_or_else(|| {
+            crate::catalog_browse::modified_at_ms(Path::new(&indexed_file.indexed_path))
+        }),
+        created_at_ms: dates.map(|(_, created)| created).unwrap_or_else(|| {
+            crate::catalog_browse::created_at_ms(Path::new(original_path)).or_else(|| {
+                crate::catalog_browse::created_at_ms(Path::new(&indexed_file.indexed_path))
+            })
+        }),
         album_artist: metadata.album_artist,
         album: metadata.album,
         genre: metadata.genre,
@@ -372,15 +500,8 @@ fn create_prepared_track_import(
     }
 }
 
-fn create_display_title(title: &str, artist: &str) -> String {
-    let title = normalize_optional_text(title);
-    let artist = normalize_optional_text(artist);
-
-    if artist.is_empty() {
-        title
-    } else {
-        format!("{title} - {artist}")
-    }
+fn create_display_title(title: &str, _artist: &str) -> String {
+    normalize_optional_text(title)
 }
 
 fn sanitize_track_title(title: &str, file_name: &str) -> String {
@@ -406,7 +527,8 @@ fn normalize_optional_text(value: &str) -> String {
     value.trim().to_string()
 }
 
-fn elapsed_ms(started_at: Instant) -> u64 {
+#[cfg(test)]
+fn elapsed_ms(started_at: std::time::Instant) -> u64 {
     u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
@@ -865,8 +987,16 @@ mod tests {
         bytes
     }
 
+    fn valid_wav_fixture() -> Vec<u8> {
+        let mut bytes = truncated_wav_fixture();
+        bytes[4..8].copy_from_slice(&68u32.to_le_bytes());
+        bytes[40..44].copy_from_slice(&32u32.to_le_bytes());
+        bytes.extend_from_slice(&[0u8; 32]);
+        bytes
+    }
+
     #[test]
-    fn prepare_track_imports_falls_back_when_metadata_read_fails() {
+    fn prepare_track_imports_skips_corrupt_audio_without_aborting_batch() {
         let root = temp_storage_root("metadata-fallback");
         let track_path = root.join("Broken Metadata.wav");
         fs::write(&track_path, b"not a real wave file")
@@ -886,15 +1016,10 @@ mod tests {
         )
         .expect("metadata failures should not abort import preparation");
 
-        assert_eq!(report.tracks.len(), 1);
-        assert_eq!(report.diagnostics.metadata_fallback_count, 1);
-        assert_eq!(report.tracks[0].title, "Broken Metadata");
-        assert_eq!(report.tracks[0].format, "WAV");
-        assert_eq!(
-            report.tracks[0].file_size,
-            b"not a real wave file".len() as u64
-        );
-        assert_eq!(report.tracks[0].metadata_version, 0);
+        assert!(report.tracks.is_empty());
+        assert_eq!(report.diagnostics.metadata_fallback_count, 0);
+        assert_eq!(report.diagnostics.skipped_count, 1);
+        assert_eq!(report.skipped_files[0].file_name, "Broken Metadata.wav");
         assert_eq!(progress.len(), 1);
         assert_eq!(progress[0].processed, 1);
 
@@ -902,7 +1027,7 @@ mod tests {
     }
 
     #[test]
-    fn prepare_track_imports_falls_back_when_wav_buffer_is_truncated() {
+    fn prepare_track_imports_skips_truncated_wav() {
         let root = temp_storage_root("truncated-wav-metadata-fallback");
         let track_path = root.join("Truncated Wave.wav");
         fs::write(&track_path, truncated_wav_fixture())
@@ -921,12 +1046,46 @@ mod tests {
         )
         .expect("truncated wav metadata should not abort import preparation");
 
-        assert_eq!(report.tracks.len(), 1);
-        assert_eq!(report.diagnostics.metadata_fallback_count, 1);
-        assert_eq!(report.tracks[0].title, "Truncated Wave");
-        assert_eq!(report.tracks[0].format, "WAV");
-        assert_eq!(report.tracks[0].metadata_version, 0);
+        assert!(report.tracks.is_empty());
+        assert_eq!(report.diagnostics.skipped_count, 1);
+        assert_eq!(report.diagnostics.metadata_fallback_count, 0);
 
+        cleanup(&root);
+    }
+
+    #[test]
+    fn prepare_track_imports_keeps_valid_tracks_and_bounds_skip_details() {
+        let root = temp_storage_root("mixed-valid-invalid");
+        let good = root.join("Playable.wav");
+        fs::write(&good, valid_wav_fixture()).unwrap();
+        let mut files = vec![PrepareTrackImportInput {
+            source_path: good.to_string_lossy().to_string(),
+            file_name: None,
+            original_path: None,
+        }];
+        for index in 0..23 {
+            let bad = root.join(format!("Unreadable-{index}.ogg"));
+            fs::write(&bad, b"not a playable container").unwrap();
+            files.push(PrepareTrackImportInput {
+                source_path: bad.to_string_lossy().to_string(),
+                file_name: None,
+                original_path: None,
+            });
+        }
+        let mut last_progress = 0;
+        let report = prepare_track_imports_with_progress(
+            PrepareTrackImportsRequest {
+                library_id: String::from("library-1"),
+                files,
+            },
+            |progress| last_progress = progress.processed,
+        )
+        .unwrap();
+        assert_eq!(report.tracks.len(), 1);
+        assert_eq!(report.tracks[0].title, "Playable");
+        assert_eq!(report.diagnostics.skipped_count, 23);
+        assert_eq!(report.skipped_files.len(), 20);
+        assert_eq!(last_progress, 24);
         cleanup(&root);
     }
 

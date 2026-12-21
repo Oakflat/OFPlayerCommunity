@@ -4,7 +4,7 @@ using OFPlayer.WinUI.Core.Transport;
 namespace OFPlayer_WinUI.Services;
 public sealed class NativeHostService
 {
-    public string DataRoot { get; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ofplayer-community");
+    public string DataRoot { get; } = ApplicationDataPaths.Root;
 
     public async Task<NativeHostClient> ConnectAsync(CancellationToken token)
     {

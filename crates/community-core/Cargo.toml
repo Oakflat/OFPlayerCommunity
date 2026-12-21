@@ -1,6 +1,6 @@
 [package]
 name = "ofplayer-community-core"
-version = "0.0.0"
+version = "26.0.5"
 edition = "2021"
 license = "Apache-2.0"
 publish = false
@@ -11,6 +11,14 @@ default = []
 asio-output = ["cpal/asio"]
 
 [dependencies]
+music-scraper = { path = "../music-scraper" }
+icu_normalizer = { version = "2.2", default-features = false, features = ["compiled_data"] }
+id3 = "1.16.4"
+ring = "0.17"
+sha2 = "0.10"
+percent-encoding = "2.3.2"
+symphonia = { version = "0.5.5", features = ["all-formats", "all-codecs"] }
+tempfile = "3.27.0"
 futures-util = "0.3"
 reqwest = { version = "0.13.2", default-features = false, features = ["json", "native-tls"] }
 tokio = { version = "1", features = ["rt", "time", "net"] }
@@ -30,4 +38,4 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1.0"
 url = "2.5.8"
 uuid = { version = "1", features = ["v4"] }
-windows = { version = "0.61.3", features = ["Media", "Win32_Foundation", "Win32_Storage_EnhancedStorage", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_System_Variant", "Win32_System_WinRT", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.61.3", features = ["Media", "Win32_Foundation", "Win32_Media_Audio_XAudio2", "Win32_Security", "Win32_Storage_FileSystem", "Win32_Storage_EnhancedStorage", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_System_Variant", "Win32_System_WinRT", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging"] }

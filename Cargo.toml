@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/community-core", "crates/community-host"]
+members = ["crates/community-core", "crates/community-host", "crates/music-scraper", "crates/music-tools"]
 resolver = "2"
 
 [profile.release]

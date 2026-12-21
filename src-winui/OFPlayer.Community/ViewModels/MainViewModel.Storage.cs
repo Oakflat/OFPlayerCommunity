@@ -1,7 +1,9 @@
 using System.Text.Json;
+using OFPlayer.WinUI.Core.Stats;
 using OFPlayer_WinUI.Services;
 
 namespace OFPlayer_WinUI.ViewModels;
+
 /// <summary>
 /// M1 local-daily features: listening-stats summary, storage maintenance
 /// (garbage collection) and the guarded full-data reset (the UI confirms first;
@@ -12,6 +14,7 @@ public sealed partial class MainViewModel
     private string listeningStatsText = string.Empty;
     private string storageMaintenanceStatus = string.Empty;
     private readonly Dictionary<string, Func<string>> storageDisplayText = new(StringComparer.Ordinal);
+
     // Cache presentation functions only; switching languages must not repeat scans,
     // uploads, resets or diagnostic queries.
     private void SetStorageDisplayText(string property, Func<string> text)
@@ -30,28 +33,27 @@ public sealed partial class MainViewModel
     {
         switch (property)
         {
-            case nameof(ListeningStatsText):
-                ListeningStatsText = text;
-                break;
-            case nameof(StorageMaintenanceStatus):
-                StorageMaintenanceStatus = text;
-                break;
-            case nameof(ManualLibraryScanStatusText):
-                ManualLibraryScanStatusText = text;
-                break;
-            case nameof(DiagnosticsStatusText):
-                DiagnosticsStatusText = text;
-                break;
-            case nameof(DiagnosticsUploadStatusText):
-                DiagnosticsUploadStatusText = text;
-                break;
+            case nameof(ListeningStatsText): ListeningStatsText = text; break;
+            case nameof(StorageMaintenanceStatus): StorageMaintenanceStatus = text; break;
+            case nameof(ManualLibraryScanStatusText): ManualLibraryScanStatusText = text; break;
+            case nameof(DiagnosticsStatusText): DiagnosticsStatusText = text; break;
         }
     }
 
-    public string ListeningStatsText { get => listeningStatsText; private set => SetProperty(ref listeningStatsText, value); }
-    public string StorageMaintenanceStatus { get => storageMaintenanceStatus; private set => SetProperty(ref storageMaintenanceStatus, value); }
-    /// <summary>Reset stays blocked while an import worker is running.</summary>
-    public bool CanReset => IsConnected && !IsImporting;
+    public string ListeningStatsText
+    {
+        get => listeningStatsText;
+        private set => SetProperty(ref listeningStatsText, value);
+    }
+
+    public string StorageMaintenanceStatus
+    {
+        get => storageMaintenanceStatus;
+        private set => SetProperty(ref storageMaintenanceStatus, value);
+    }
+
+    /// <summary>Reset stays blocked while an import or quiet scan worker owns the gate.</summary>
+    public bool CanReset => IsConnected && !IsImporting && Volatile.Read(ref importOperationGate) == 0;
 
     public async Task LoadListeningStatsAsync()
     {
@@ -63,7 +65,11 @@ public sealed partial class MainViewModel
 
         try
         {
-            var result = await client.SendAsync("desktop_history_load_stats", new { request = new { } }, CancellationToken.None);
+            var result = await client.SendAsync(
+                "desktop_history_load_stats",
+                new { request = new { timezoneOffsetMinutes = ListeningCalendar.TimezoneOffsetMinutes(DateTimeOffset.Now) } },
+                CancellationToken.None);
+
             var stats = result.Clone();
             post(() => SetStorageDisplayText(nameof(ListeningStatsText), () => BuildStatsSummary(stats)));
         }
@@ -71,39 +77,9 @@ public sealed partial class MainViewModel
         {
             ReportCommandError(error);
             var reasonKey = FailureText.Key(error, "listening stats failed");
-            post(() => SetStorageDisplayText(nameof(ListeningStatsText), () => Localization.Format("stats.summary.failed", ("reason", Localization.Get(reasonKey)))));
+            post(() => SetStorageDisplayText(nameof(ListeningStatsText),
+                () => Localization.Format("stats.summary.failed", ("reason", Localization.Get(reasonKey)))));
         }
-    }
-
-    private static string BuildStatsSummary(JsonElement result)
-    {
-        if (result.ValueKind != JsonValueKind.Object || !result.TryGetProperty("summary", out var summary) || summary.ValueKind != JsonValueKind.Object)
-        {
-            return Localization.Get("stats.summary.empty");
-        }
-
-        var lines = new List<string>();
-        var playCount = ReadStatsInt(summary, "playCount");
-        var totalMinutes = ReadStatsNumber(summary, "totalSeconds") / 60.0;
-        var trackCount = ReadStatsInt(summary, "trackCount");
-        var albumCount = ReadStatsInt(summary, "albumCount");
-        var activeDays = ReadStatsInt(summary, "activeDays");
-        var streak = ReadStatsInt(summary, "longestStreakDays");
-        lines.Add(Localization.Format("stats.summary.plays", ("count", playCount.ToString("N0", Localization.Culture)), ("minutes", totalMinutes.ToString("0.#", Localization.Culture))));
-        lines.Add(Localization.Format("stats.summary.collection", ("tracks", trackCount.ToString("N0", Localization.Culture)), ("albums", albumCount.ToString("N0", Localization.Culture)), ("days", activeDays.ToString("N0", Localization.Culture)), ("streak", streak.ToString("N0", Localization.Culture))));
-        if (result.TryGetProperty("topTracks", out var topTracks) && topTracks.ValueKind == JsonValueKind.Array && topTracks.GetArrayLength() > 0)
-        {
-            var top = topTracks[0];
-            var title = ReadStatsText(top, "title");
-            var artist = ReadStatsText(top, "artist");
-            var topPlays = ReadStatsInt(top, "playCount");
-            if (!string.IsNullOrEmpty(title))
-            {
-                lines.Add(Localization.Format("stats.summary.top", ("track", title + (artist.Length > 0 ? $" · {artist}" : string.Empty)), ("count", topPlays.ToString("N0", Localization.Culture))));
-            }
-        }
-
-        return string.Join(Environment.NewLine, lines);
     }
 
     public async Task CollectStorageGarbageAsync()
@@ -117,15 +93,22 @@ public sealed partial class MainViewModel
         try
         {
             post(() => SetStorageDisplayText(nameof(StorageMaintenanceStatus), () => Localization.Get("storage.cleaning")));
-            var result = await client.SendAsync("desktop_storage_collect_garbage", null, CancellationToken.None);
+            var result = await client.SendAsync(
+                "desktop_storage_collect_garbage",
+                null,
+                CancellationToken.None);
             var reclaimed = ReadStatsNumber(result, "reclaimedBytes");
-            post(() => SetStorageDisplayText(nameof(StorageMaintenanceStatus), () => reclaimed > 0 ? Localization.Format("storage.freed", ("size", FormatBytes(reclaimed))) : Localization.Get("storage.noneReclaimed")));
+
+            post(() => SetStorageDisplayText(nameof(StorageMaintenanceStatus), () => reclaimed > 0
+                ? Localization.Format("storage.freed", ("size", FormatBytes(reclaimed)))
+                : Localization.Get("storage.noneReclaimed")));
             await RefreshStorageSummaryAsync();
         }
         catch (Exception error)
         {
             var reasonKey = FailureText.Key(error, "storage cleanup failed");
-            post(() => SetStorageDisplayText(nameof(StorageMaintenanceStatus), () => Localization.Format("storage.cleanupFailed", ("reason", Localization.Get(reasonKey)))));
+            post(() => SetStorageDisplayText(nameof(StorageMaintenanceStatus),
+                () => Localization.Format("storage.cleanupFailed", ("reason", Localization.Get(reasonKey)))));
         }
     }
 
@@ -142,6 +125,7 @@ public sealed partial class MainViewModel
         {
             post(() => SetStorageDisplayText(nameof(StorageMaintenanceStatus), () => Localization.Get("storage.resetting")));
             await client.SendAsync("desktop_state_reset_all_data", null, CancellationToken.None);
+            InvalidateBrowseSummariesForMutation();
             CloseRemote();
             await LoadStructureAsync();
             await LoadRemoteConnectionsAsync();
@@ -156,56 +140,100 @@ public sealed partial class MainViewModel
         catch (Exception error)
         {
             var reasonKey = FailureText.Key(error, "data reset failed");
-            post(() => SetStorageDisplayText(nameof(StorageMaintenanceStatus), () => Localization.Format("storage.resetFailed", ("reason", Localization.Get(reasonKey)))));
+            post(() => SetStorageDisplayText(nameof(StorageMaintenanceStatus),
+                () => Localization.Format("storage.resetFailed", ("reason", Localization.Get(reasonKey)))));
             return false;
         }
     }
 
-    private static int ReadStatsInt(JsonElement element, string field) => element.ValueKind == JsonValueKind.Object && element.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number) ? number : 0;
-    private static double ReadStatsNumber(JsonElement element, string field) => element.ValueKind == JsonValueKind.Object && element.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.Number ? value.GetDouble() : 0;
-    private static string ReadStatsText(JsonElement element, string field) => element.ValueKind == JsonValueKind.Object && element.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() ?? string.Empty : string.Empty;
+    private static int ReadStatsInt(JsonElement element, string field) =>
+        element.ValueKind == JsonValueKind.Object &&
+        element.TryGetProperty(field, out var value) &&
+        value.ValueKind == JsonValueKind.Number &&
+        value.TryGetInt32(out var number)
+            ? number
+            : 0;
+
+    private static double ReadStatsNumber(JsonElement element, string field) =>
+        element.ValueKind == JsonValueKind.Object &&
+        element.TryGetProperty(field, out var value) &&
+        value.ValueKind == JsonValueKind.Number
+            ? value.GetDouble()
+            : 0;
+
+    private static string ReadStatsText(JsonElement element, string field) =>
+        element.ValueKind == JsonValueKind.Object &&
+        element.TryGetProperty(field, out var value) &&
+        value.ValueKind == JsonValueKind.String
+            ? value.GetString() ?? string.Empty
+            : string.Empty;
+
     // ---- M1b：曲库自动扫描（watch 监听 + 启动扫描）与诊断日志 ----
-    /// <summary>旧版防抖（storageWatchController：STORAGE_WATCH_DEBOUNCE_MS）。</summary>
-    private const int StorageWatchDebounceMs = 1200;
+
+    /// <summary>防抖窗口（合并连续文件系统事件，避免反复触发扫描）。</summary>
+    private const int StorageWatchDebounceMs = 2500;
+
     /// <summary>旧版启动自动扫描延迟（ofplayerApp：STARTUP_AUTO_SCAN_DELAY_MS）。</summary>
     private const int StartupScanDelayMs = 900;
-    /// <summary>旧版默认诊断端点（diagnosticsReportService.ts）。</summary>
-    private const string DiagnosticsReportEndpoint = "https://api.ofplayer.org/v1/diagnostics/reports";
+
     private bool autoScanOnLaunch;
     private IReadOnlyList<string> libraryScanDirectories = Array.Empty<string>();
     private bool isManualLibraryScanRunning;
     private string manualLibraryScanStatusText = string.Empty;
     private string diagnosticsStatusText = string.Empty;
-    private string diagnosticsUploadStatusText = string.Empty;
     private int storageWatchGeneration;
     private int startupScanGeneration;
+
     public bool AutoScanOnLaunch => autoScanOnLaunch;
+
     /// <summary>M1b: library scan directories watched for auto-import (preferences-backed).</summary>
     public IReadOnlyList<string> LibraryScanDirectories => libraryScanDirectories;
-    public bool CanRunManualLibraryScan => IsConnected && !IsRemoteMode && !IsImporting && Volatile.Read(ref importOperationGate) == 0 && !IsManualLibraryScanRunning && !string.IsNullOrEmpty(ActiveLibraryId) && libraryScanDirectories.Any(path => !string.IsNullOrWhiteSpace(path));
-    public bool IsManualLibraryScanRunning { get => isManualLibraryScanRunning; private set => SetProperty(ref isManualLibraryScanRunning, value); }
-    public string ManualLibraryScanStatusText { get => manualLibraryScanStatusText; private set => SetProperty(ref manualLibraryScanStatusText, value); }
+
+    public bool CanRunManualLibraryScan => IsConnected && !IsRemoteMode && !IsImporting &&
+        Volatile.Read(ref importOperationGate) == 0 && !IsManualLibraryScanRunning &&
+        !string.IsNullOrEmpty(ActiveLibraryId) && libraryScanDirectories.Any(path => !string.IsNullOrWhiteSpace(path));
+
+    public bool IsManualLibraryScanRunning
+    {
+        get => isManualLibraryScanRunning;
+        private set => SetProperty(ref isManualLibraryScanRunning, value);
+    }
+
+    public string ManualLibraryScanStatusText
+    {
+        get => manualLibraryScanStatusText;
+        private set => SetProperty(ref manualLibraryScanStatusText, value);
+    }
 
     /// <summary>Interactive scan of the configured folders into the library selected at click time.</summary>
     public async Task RunManualLibraryScanAsync()
     {
         using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("MainViewModel.Storage.RunManualLibraryScanAsync");
-        if (!CanRunManualLibraryScan)
-            return;
+        if (!CanRunManualLibraryScan) return;
         var libraryId = ActiveLibraryId;
         var directories = libraryScanDirectories.Where(path => !string.IsNullOrWhiteSpace(path)).ToArray();
-        if (directories.Length == 0)
-            return;
+        if (directories.Length == 0) return;
+
         IsManualLibraryScanRunning = true;
         SetStorageDisplayText(nameof(ManualLibraryScanStatusText), () => Localization.Get("scan.running"));
         try
         {
-            var outcome = await RunImportAsync("desktop_library_scan_import", new { libraryId, directories, // The explicit button mirrors Tauri's interactive scan. It does
- // not change the auto-scan preference or the automatic scan policy.
-            respectDeletedImportPaths = false, }, Localization.Get("scan.label"), targetLibraryId: libraryId);
+            var outcome = await RunImportAsync(
+                "desktop_library_scan_import",
+                new
+                {
+                    libraryId,
+                    directories,
+                    // The explicit button mirrors Tauri's interactive scan. It does
+                    // not change the auto-scan preference or the automatic scan policy.
+                    respectDeletedImportPaths = false,
+                },
+                Localization.Get("scan.label"),
+                targetLibraryId: libraryId);
             var outcomeKey = outcome switch
             {
-                ImportOutcome.Succeeded when ActiveLibraryId != libraryId => "scan.doneOriginalLibrary",
+                ImportOutcome.Succeeded when ActiveLibraryId != libraryId =>
+                    "scan.doneOriginalLibrary",
                 ImportOutcome.Succeeded => "scan.done",
                 ImportOutcome.Cancelled => "scan.cancelled",
                 ImportOutcome.Failed => "scan.failed",
@@ -224,8 +252,11 @@ public sealed partial class MainViewModel
         }
     }
 
-    public string DiagnosticsStatusText { get => diagnosticsStatusText; private set => SetProperty(ref diagnosticsStatusText, value); }
-    public string DiagnosticsUploadStatusText { get => diagnosticsUploadStatusText; private set => SetProperty(ref diagnosticsUploadStatusText, value); }
+    public string DiagnosticsStatusText
+    {
+        get => diagnosticsStatusText;
+        private set => SetProperty(ref diagnosticsStatusText, value);
+    }
 
     public async Task SetAutoScanOnLaunchAsync(bool enabled)
     {
@@ -253,6 +284,7 @@ public sealed partial class MainViewModel
         }
 
         var next = libraryScanDirectories.ToList();
+
         if (!next.Contains(directory))
         {
             next.Add(directory);
@@ -283,7 +315,10 @@ public sealed partial class MainViewModel
 
         try
         {
-            await client.SendAsync("desktop_preferences_save", new { patch = new { scanDirectories = directories } }, CancellationToken.None);
+            await client.SendAsync(
+                "desktop_preferences_save",
+                new { patch = new { scanDirectories = directories } },
+                CancellationToken.None);
             post(() =>
             {
                 libraryScanDirectories = directories.ToArray();
@@ -297,25 +332,40 @@ public sealed partial class MainViewModel
         }
     }
 
-    /// <summary>旧版 syncWatch：enabled = autoScanOnLaunch & & scanDirectories.Length > 0。</summary>
+    /// <summary>旧版 syncWatch：enabled = autoScanOnLaunch && scanDirectories.Length > 0。</summary>
     public void SyncStorageWatchAsync() => post(() => _ = SyncStorageWatchCoreAsync());
+
     private async Task SyncStorageWatchCoreAsync()
     {
         using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("MainViewModel.Storage.SyncStorageWatchCoreAsync");
         var activeClient = client;
+
         if (activeClient is null)
         {
             return;
         }
 
         var directories = libraryScanDirectories.ToArray();
+
         try
         {
-            await activeClient.SendAsync("storage_configure_watch", new { request = new { storageRoot = hostService?.DataRoot ?? string.Empty, directories, enabled = autoScanOnLaunch && directories.Length > 0, }, }, CancellationToken.None);
+            await activeClient.SendAsync(
+                "storage_configure_watch",
+                new
+                {
+                    request = new
+                    {
+                        storageRoot = hostService?.DataRoot ?? string.Empty,
+                        directories,
+                        enabled = autoScanOnLaunch && directories.Length > 0,
+                    },
+                },
+                CancellationToken.None);
         }
         catch (Exception error)
         {
-            OFPlayer_WinUI.Services.PreviewLog.Write($"storage watch configure failed: {error.GetType().Name}: {error.Message}");
+            OFPlayer_WinUI.Services.PreviewLog.Write(
+                $"storage watch configure failed: {error.GetType().Name}: {error.Message}");
         }
     }
 
@@ -323,13 +373,20 @@ public sealed partial class MainViewModel
     private void HandleStorageWatchEvent(JsonElement data)
     {
         using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("MainViewModel.Storage.HandleStorageWatchEvent");
-        var kind = data.TryGetProperty("kind", out var kindElement) && kindElement.ValueKind == JsonValueKind.String ? kindElement.GetString() : null;
+        var kind = data.TryGetProperty("kind", out var kindElement) &&
+            kindElement.ValueKind == JsonValueKind.String
+            ? kindElement.GetString()
+            : null;
+
         if (string.Equals(kind, "error", StringComparison.OrdinalIgnoreCase))
         {
             return;
         }
 
-        var hasPaths = data.TryGetProperty("paths", out var paths) && paths.ValueKind == JsonValueKind.Array && paths.GetArrayLength() > 0;
+        var hasPaths = data.TryGetProperty("paths", out var paths) &&
+            paths.ValueKind == JsonValueKind.Array &&
+            paths.GetArrayLength() > 0;
+
         if (!hasPaths)
         {
             return;
@@ -343,6 +400,7 @@ public sealed partial class MainViewModel
     {
         using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("MainViewModel.Storage.DebouncedStorageWatchScanAsync");
         await Task.Delay(StorageWatchDebounceMs);
+
         if (generation != storageWatchGeneration || closing || !autoScanOnLaunch)
         {
             return;
@@ -363,6 +421,7 @@ public sealed partial class MainViewModel
     {
         using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("MainViewModel.Storage.DelayedStartupScanAsync");
         await Task.Delay(StartupScanDelayMs);
+
         if (generation != startupScanGeneration || closing || !autoScanOnLaunch)
         {
             return;
@@ -375,15 +434,25 @@ public sealed partial class MainViewModel
     {
         using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("MainViewModel.Storage.RunAutomaticScanAsync");
         var directories = libraryScanDirectories.ToArray();
-        if (directories.Length == 0 || client is null || IsImporting || string.IsNullOrEmpty(ActiveLibraryId))
+
+        if (directories.Length == 0 || client is null || IsImporting ||
+            string.IsNullOrEmpty(ActiveLibraryId))
         {
             // 导入进行中：本次跳过（与旧版 runLibraryScanImport 的忙守卫一致）。
             return;
         }
 
-        post(() => ImportStatusText = Localization.Get(statusLabelKey));
-        await RunImportAsync("desktop_library_scan_import", new { libraryId = ActiveLibraryId, directories, // 非交互扫描保留删除记录（旧版 respectDeletedImportPaths 默认 true）。
- respectDeletedImportPaths = true, }, Localization.Get("scan.label"));
+        await RunImportAsync(
+            "desktop_library_scan_import",
+            new
+            {
+                libraryId = ActiveLibraryId,
+                directories,
+                // 非交互扫描保留删除记录（旧版 respectDeletedImportPaths 默认 true）。
+                respectDeletedImportPaths = true,
+            },
+            Localization.Get("scan.label"),
+            quietWhenNoChanges: true);
     }
 
     public async Task RefreshDiagnosticsStatusAsync()
@@ -400,28 +469,36 @@ public sealed partial class MainViewModel
             var path = ReadStatsText(result, "path");
             var directory = ReadStatsText(result, "directory");
             var kind = ReadStatsText(result, "directoryKind");
-            post(() => SetStorageDisplayText(nameof(DiagnosticsStatusText), () => string.IsNullOrEmpty(path) ? Localization.Get("diagnostics.notReady") : Localization.Format("diagnostics.location", ("path", path), ("directory", directory), ("kind", kind))));
+
+            post(() => SetStorageDisplayText(nameof(DiagnosticsStatusText), () => string.IsNullOrEmpty(path)
+                ? Localization.Get("diagnostics.notReady")
+                : Localization.Format("diagnostics.location", ("path", path), ("directory", directory), ("kind", kind))));
         }
         catch (Exception error)
         {
             var reasonKey = FailureText.Key(error, "diagnostics status failed");
-            post(() => SetStorageDisplayText(nameof(DiagnosticsStatusText), () => Localization.Format("diagnostics.statusFailed", ("reason", Localization.Get(reasonKey)))));
+            post(() => SetStorageDisplayText(nameof(DiagnosticsStatusText),
+                () => Localization.Format("diagnostics.statusFailed", ("reason", Localization.Get(reasonKey)))));
         }
     }
 
     private static IReadOnlyList<string> ReadStringList(JsonElement element, string field)
     {
-        if (element.ValueKind != JsonValueKind.Object || !element.TryGetProperty(field, out var array) || array.ValueKind != JsonValueKind.Array)
+        if (element.ValueKind != JsonValueKind.Object ||
+            !element.TryGetProperty(field, out var array) ||
+            array.ValueKind != JsonValueKind.Array)
         {
             return Array.Empty<string>();
         }
 
         var items = new List<string>();
+
         foreach (var entry in array.EnumerateArray())
         {
             if (entry.ValueKind == JsonValueKind.String)
             {
                 var text = entry.GetString();
+
                 if (!string.IsNullOrWhiteSpace(text))
                 {
                     items.Add(text);

@@ -6,45 +6,46 @@ using Microsoft.UI.Xaml.Hosting;
 using OFPlayer.WinUI.Core.Diagnostics;
 
 namespace OFPlayer_WinUI.Views;
+
 public sealed partial class PlaybackBarView
 {
-    private sealed record TrackPresentation(string? Id, string Title, string Artist, string? Artwork);
+    private sealed record TrackPresentation(string? Id, string Title, string Artist, string? Artwork, string Album, bool Local);
     private TrackPresentation? requestedTrack;
     private TrackPresentation? displayedTrack;
     private long trackPresentationRevision;
     private long trackAnimationRevision;
+
     private async Task UpdateTrackPresentationAsync()
     {
         using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("PlaybackBarView.NowPlaying.UpdateTrackPresentationAsync");
-        if (viewModel is null)
-            return;
-        var next = new TrackPresentation(viewModel.Playback.ActiveTrackId, viewModel.PlaybackTitle, viewModel.PlaybackArtist, viewModel.PlaybackArtwork);
-        if (next == requestedTrack)
-            return; // Progress/control updates never restart the animation.
+        if (viewModel is null) return;
+        var activeId = viewModel.Playback.ActiveTrackId;
+        var detailAlbum = viewModel.CurrentTrackDetail is { } detail && detail.Id == activeId ? detail.Album : "";
+        var next = new TrackPresentation(activeId, viewModel.PlaybackTitle,
+            viewModel.PlaybackArtist, viewModel.PlaybackArtwork, detailAlbum, viewModel.CanNavigateLocalMetadata);
+        if (next == requestedTrack) return; // Progress/control updates never restart the animation.
         requestedTrack = next;
         var revision = ++trackPresentationRevision;
         using var operation = PerformanceTrace.BeginOperation("playback.trackPresentation.prepare");
+
         // The playback event can precede the detail/artwork reply. Give that
         // reply a short head start so a normal switch never fades to a blank
         // cover and then fades a second time when the same song's cover arrives.
-        if (next.Id is not null and not "external" && next.Artwork is null && viewModel.CurrentTrackDetail?.Id != next.Id)
+        if (next.Id is not null and not "external" && viewModel.CurrentTrackDetail?.Id != next.Id)
         {
             await Task.Delay(120);
-            if (revision != trackPresentationRevision || !IsLoaded)
-                return;
+            if (revision != trackPresentationRevision || !IsLoaded) return;
         }
 
         // Decode into a staging image. Keep the previous complete track visible
         // until its replacement is ready; late covers cannot overwrite a newer song.
-        var staged = new Image
-        {
-            Width = 48,
-            Height = 48
-        };
+        var staged = new Image { Width = 48, Height = 48 };
         await ArtworkLoader.ApplyAsync(staged, next.Artwork);
-        if (revision != trackPresentationRevision || !IsLoaded)
-            return;
-        var animate = displayedTrack?.Id is not null && displayedTrack != next && Motion.Enabled;
+        if (revision != trackPresentationRevision || !IsLoaded) return;
+
+        var animate = displayedTrack is { Id: not null } prev &&
+            (prev.Id != next.Id || prev.Title != next.Title || prev.Artist != next.Artist || prev.Artwork != next.Artwork) &&
+            Motion.Enabled;
         var oldVisual = ElementCompositionPreview.GetElementVisual(PreviousTrack);
         var newVisual = ElementCompositionPreview.GetElementVisual(CurrentTrack);
         ElementCompositionPreview.SetIsTranslationEnabled(PreviousTrack, true);
@@ -57,13 +58,22 @@ public sealed partial class PlaybackBarView
         // transition hands off from what is actually visible.
         var currentOpacity = newVisual.Opacity;
         var animationRevision = ++trackAnimationRevision;
+
         PreviousArt.Source = NowArt.Source;
         PreviousLabel.Text = NowLabel.Text;
-        PreviousSub.Text = NowSub.Text;
+        PreviousSub.Text = displayedTrack is { Album.Length: > 0 } old ? $"{old.Artist} · {old.Album}" : displayedTrack?.Artist ?? "";
         NowArt.Source = staged.Source;
         NowLabel.Text = next.Title;
-        NowSub.Text = next.Artist;
+        NowArtist.Content = new TextBlock { Text = next.Artist, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 180 };
+        NowArtist.IsEnabled = next.Local && Models.CatalogNames.IsKnown(next.Artist);
+        NowAlbum.Content = new TextBlock { Text = next.Album, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 150 };
+        NowAlbum.IsEnabled = next.Local && Models.CatalogNames.IsKnown(next.Album);
+        NowAlbum.Visibility = NowAlbumSeparator.Visibility = next.Album.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        NowMetadataLinks.Visibility = next.Local ? Visibility.Visible : Visibility.Collapsed;
+        NowMetadataPlain.Visibility = next.Local ? Visibility.Collapsed : Visibility.Visible;
+        NowMetadataPlain.Text = next.Album.Length > 0 ? $"{next.Artist} · {next.Album}" : next.Artist;
         displayedTrack = next;
+
         if (!animate)
         {
             PreviousTrack.Visibility = Visibility.Collapsed;
@@ -88,6 +98,7 @@ public sealed partial class PlaybackBarView
         var leaveDuration = TimeSpan.FromMilliseconds(120);
         var enterDelay = TimeSpan.FromMilliseconds(80);
         var enterDuration = TimeSpan.FromMilliseconds(Motion.NormalMs);
+
         var leave = compositor.CreateScalarKeyFrameAnimation();
         leave.InsertExpressionKeyFrame(0, "this.StartingValue");
         leave.InsertKeyFrame(1, 0, leaveEase);
@@ -95,6 +106,7 @@ public sealed partial class PlaybackBarView
         var lift = compositor.CreateVector3KeyFrameAnimation();
         lift.InsertKeyFrame(1, new Vector3(0, -4, 0), leaveEase);
         lift.Duration = leaveDuration;
+
         var enter = compositor.CreateScalarKeyFrameAnimation();
         enter.InsertKeyFrame(0, 0);
         enter.InsertKeyFrame(1, 1, enterEase);
@@ -107,6 +119,7 @@ public sealed partial class PlaybackBarView
         settle.Duration = enterDuration;
         settle.DelayTime = enterDelay;
         settle.DelayBehavior = AnimationDelayBehavior.SetInitialValueBeforeDelay;
+
         batch.Completed += (_, _) =>
         {
             if (trackAnimationRevision == animationRevision)
@@ -114,9 +127,9 @@ public sealed partial class PlaybackBarView
                 PreviousTrack.Visibility = Visibility.Collapsed;
                 PreviousArt.Source = null;
                 oldVisual.Properties.InsertVector3("Translation", Vector3.Zero);
-                PerformanceTrace.Mark("playback.trackPresentation.completed", new { durationMs = (enterDelay + enterDuration).TotalMilliseconds });
+                PerformanceTrace.Mark("playback.trackPresentation.completed",
+                    new { durationMs = (enterDelay + enterDuration).TotalMilliseconds });
             }
-
             batch.Dispose();
         };
         oldVisual.StartAnimation("Opacity", leave);
@@ -124,7 +137,8 @@ public sealed partial class PlaybackBarView
         newVisual.StartAnimation("Opacity", enter);
         newVisual.StartAnimation("Translation", settle);
         batch.End();
-        PerformanceTrace.Mark("playback.trackPresentation.started", new { durationMs = (enterDelay + enterDuration).TotalMilliseconds });
+        PerformanceTrace.Mark("playback.trackPresentation.started",
+            new { durationMs = (enterDelay + enterDuration).TotalMilliseconds });
     }
 
     private void CancelTrackTransition()

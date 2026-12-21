@@ -1,0 +1,211 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ResourceDictionary
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Default">
+            <AcrylicBrush x:Key="OpenedGlassBrush"
+                          TintColor="#14151C" TintOpacity="0.32" TintLuminosityOpacity="0.44"
+                          FallbackColor="#CC14151C"/>
+            <AcrylicBrush x:Key="OpenedGlassStrongBrush"
+                          TintColor="#16171E" TintOpacity="0.56" TintLuminosityOpacity="0.64"
+                          FallbackColor="#E816171E"/>
+            <SolidColorBrush x:Key="OpenedGlassBorderBrush" Color="#38FFFFFF"/>
+            <SolidColorBrush x:Key="OpenedBlockBrush" Color="#1AFFFFFF"/>
+            <SolidColorBrush x:Key="OpenedTileBrush" Color="#16FFFFFF"/>
+            <SolidColorBrush x:Key="OpenedTileBorderBrush" Color="#22FFFFFF"/>
+            <SolidColorBrush x:Key="OpenedChipBrush" Color="#24FFFFFF"/>
+            <SolidColorBrush x:Key="OpenedChipOutlineBrush" Color="#1FFFFFFF"/>
+            <SolidColorBrush x:Key="OpenedChipHoverBrush" Color="#18FFFFFF"/>
+            <SolidColorBrush x:Key="OpenedChipCheckedBrush" Color="#F2FFFFFF"/>
+            <SolidColorBrush x:Key="OpenedChipCheckedForegroundBrush" Color="#FF121216"/>
+            <AcrylicBrush x:Key="OpenedDragScrimBrush"
+                          TintColor="#141418" TintOpacity="0.34" TintLuminosityOpacity="0.42"
+                          FallbackColor="#B8141418"/>
+            <LinearGradientBrush x:Key="OpenedAudioAmbientBrush" StartPoint="0.5,0" EndPoint="0.5,1">
+                <GradientStop Color="#1CFFFFFF" Offset="0"/>
+                <GradientStop Color="#00000000" Offset="0.7"/>
+            </LinearGradientBrush>
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="Light">
+            <AcrylicBrush x:Key="OpenedGlassBrush"
+                          TintColor="#F7F7FA" TintOpacity="0.46" TintLuminosityOpacity="0.66"
+                          FallbackColor="#E6F7F7F8"/>
+            <AcrylicBrush x:Key="OpenedGlassStrongBrush"
+                          TintColor="#FAFAFC" TintOpacity="0.68" TintLuminosityOpacity="0.78"
+                          FallbackColor="#F5FAF9FA"/>
+            <SolidColorBrush x:Key="OpenedGlassBorderBrush" Color="#1A000000"/>
+            <SolidColorBrush x:Key="OpenedBlockBrush" Color="#0C000000"/>
+            <SolidColorBrush x:Key="OpenedTileBrush" Color="#0A000000"/>
+            <SolidColorBrush x:Key="OpenedTileBorderBrush" Color="#12000000"/>
+            <SolidColorBrush x:Key="OpenedChipBrush" Color="#0F000000"/>
+            <SolidColorBrush x:Key="OpenedChipOutlineBrush" Color="#1F000000"/>
+            <SolidColorBrush x:Key="OpenedChipHoverBrush" Color="#0C000000"/>
+            <SolidColorBrush x:Key="OpenedChipCheckedBrush" Color="#FF1C1C20"/>
+            <SolidColorBrush x:Key="OpenedChipCheckedForegroundBrush" Color="#FFFFFFFF"/>
+            <AcrylicBrush x:Key="OpenedDragScrimBrush"
+                          TintColor="#FAFAFA" TintOpacity="0.34" TintLuminosityOpacity="0.46"
+                          FallbackColor="#B8FAFAFA"/>
+            <LinearGradientBrush x:Key="OpenedAudioAmbientBrush" StartPoint="0.5,0" EndPoint="0.5,1">
+                <GradientStop Color="#0E000000" Offset="0"/>
+                <GradientStop Color="#00000000" Offset="0.7"/>
+            </LinearGradientBrush>
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="HighContrast">
+            <SolidColorBrush x:Key="OpenedGlassBrush" Color="{ThemeResource SystemColorWindowColor}"/>
+            <SolidColorBrush x:Key="OpenedGlassStrongBrush" Color="{ThemeResource SystemColorWindowColor}"/>
+            <SolidColorBrush x:Key="OpenedGlassBorderBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+            <SolidColorBrush x:Key="OpenedBlockBrush" Color="{ThemeResource SystemColorWindowColor}"/>
+            <SolidColorBrush x:Key="OpenedTileBrush" Color="{ThemeResource SystemColorWindowColor}"/>
+            <SolidColorBrush x:Key="OpenedTileBorderBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+            <SolidColorBrush x:Key="OpenedChipBrush" Color="{ThemeResource SystemColorButtonFaceColor}"/>
+            <SolidColorBrush x:Key="OpenedChipOutlineBrush" Color="{ThemeResource SystemColorButtonTextColor}"/>
+            <SolidColorBrush x:Key="OpenedChipHoverBrush" Color="{ThemeResource SystemColorHighlightColor}"/>
+            <SolidColorBrush x:Key="OpenedChipCheckedBrush" Color="{ThemeResource SystemColorHighlightColor}"/>
+            <SolidColorBrush x:Key="OpenedChipCheckedForegroundBrush" Color="{ThemeResource SystemColorHighlightTextColor}"/>
+            <SolidColorBrush x:Key="OpenedDragScrimBrush" Color="{ThemeResource SystemColorWindowColor}"/>
+            <SolidColorBrush x:Key="OpenedAudioAmbientBrush" Color="Transparent"/>
+        </ResourceDictionary>
+    </ResourceDictionary.ThemeDictionaries>
+
+    <LinearGradientBrush x:Key="OpenedTopScrimBrush" StartPoint="0,0" EndPoint="0,1">
+        <GradientStop Color="#CC000000" Offset="0"/>
+        <GradientStop Color="#66000000" Offset="0.55"/>
+        <GradientStop Color="#00000000" Offset="1"/>
+    </LinearGradientBrush>
+
+    <LinearGradientBrush x:Key="OpenedBottomScrimBrush" StartPoint="0,0" EndPoint="0,1">
+        <GradientStop Color="#00000000" Offset="0"/>
+        <GradientStop Color="#A8000000" Offset="1"/>
+    </LinearGradientBrush>
+
+    <Style x:Key="OpenedPillButtonStyle" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+        <Setter Property="CornerRadius" Value="18"/>
+        <Setter Property="Padding" Value="16,8"/>
+        <Setter Property="MinHeight" Value="36"/>
+    </Style>
+
+    <Style x:Key="OpenedAccentPillButtonStyle" TargetType="Button" BasedOn="{StaticResource AccentButtonStyle}">
+        <Setter Property="CornerRadius" Value="18"/>
+        <Setter Property="Padding" Value="16,8"/>
+        <Setter Property="MinHeight" Value="36"/>
+    </Style>
+
+    <Style x:Key="OpenedGlassPanelStyle" TargetType="Border">
+        <Setter Property="Background" Value="{ThemeResource OpenedGlassBrush}"/>
+        <Setter Property="BorderBrush" Value="{ThemeResource OpenedGlassBorderBrush}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+    </Style>
+
+    <Style x:Key="OpenedGlassStrongPanelStyle" TargetType="Border" BasedOn="{StaticResource OpenedGlassPanelStyle}">
+        <Setter Property="Background" Value="{ThemeResource OpenedGlassStrongBrush}"/>
+    </Style>
+
+    <Style x:Key="OpenedBlockStyle" TargetType="Border">
+        <Setter Property="Background" Value="{ThemeResource OpenedBlockBrush}"/>
+        <Setter Property="CornerRadius" Value="12"/>
+        <Setter Property="Padding" Value="2"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
+    </Style>
+
+    <Style x:Key="OpenedIconButtonStyle" TargetType="Button" BasedOn="{StaticResource QuietButtonStyle}">
+        <Setter Property="Width" Value="36"/>
+        <Setter Property="Height" Value="36"/>
+        <Setter Property="MinWidth" Value="36"/>
+        <Setter Property="MinHeight" Value="36"/>
+        <Setter Property="Padding" Value="0"/>
+        <Setter Property="CornerRadius" Value="10"/>
+    </Style>
+
+    <Style x:Key="OpenedStageActionButtonStyle" TargetType="Button" BasedOn="{StaticResource QuietButtonStyle}">
+        <Setter Property="MinWidth" Value="36"/>
+        <Setter Property="MinHeight" Value="36"/>
+        <Setter Property="Padding" Value="10,0"/>
+        <Setter Property="CornerRadius" Value="10"/>
+    </Style>
+
+    <Style x:Key="OpenedFormatChipStyle" TargetType="Border">
+        <Setter Property="Background" Value="{ThemeResource OpenedChipBrush}"/>
+        <Setter Property="CornerRadius" Value="5"/>
+        <Setter Property="Padding" Value="6,1"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
+    </Style>
+
+    <Style x:Key="OpenedContinueCardButtonStyle" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+        <Setter Property="HorizontalAlignment" Value="Stretch"/>
+        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+        <Setter Property="Padding" Value="16,14"/>
+        <Setter Property="CornerRadius" Value="14"/>
+        <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}"/>
+        <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+    </Style>
+
+    <Style x:Key="OpenedChipRadioStyle" TargetType="RadioButton">
+        <Setter Property="Foreground" Value="{ThemeResource TextFillColorPrimaryBrush}"/>
+        <Setter Property="FontSize" Value="12"/>
+        <Setter Property="Padding" Value="12,5"/>
+        <Setter Property="MinWidth" Value="0"/>
+        <Setter Property="MinHeight" Value="0"/>
+        <Setter Property="UseSystemFocusVisuals" Value="True"/>
+        <Setter Property="FocusVisualMargin" Value="-2"/>
+        <Setter Property="CornerRadius" Value="15"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="RadioButton">
+                    <Grid x:Name="RootGrid" Background="Transparent">
+                        <Border x:Name="Outline" CornerRadius="{TemplateBinding CornerRadius}" BorderThickness="1" BorderBrush="{ThemeResource OpenedChipOutlineBrush}"/>
+                        <Border x:Name="Fill" CornerRadius="{TemplateBinding CornerRadius}" Background="{ThemeResource OpenedChipCheckedBrush}" Opacity="0"/>
+                        <Border x:Name="Hover" CornerRadius="{TemplateBinding CornerRadius}" Background="{ThemeResource OpenedChipHoverBrush}" Opacity="0"/>
+                        <ContentPresenter x:Name="ContentPresenter"
+                                          Content="{TemplateBinding Content}"
+                                          ContentTemplate="{TemplateBinding ContentTemplate}"
+                                          Margin="{TemplateBinding Padding}"
+                                          HorizontalAlignment="Center"
+                                          VerticalAlignment="Center"
+                                          Foreground="{TemplateBinding Foreground}"
+                                          FontSize="{TemplateBinding FontSize}"/>
+                        <VisualStateManager.VisualStateGroups>
+                            <VisualStateGroup x:Name="CommonStates">
+                                <VisualStateGroup.Transitions>
+                                    <VisualTransition GeneratedDuration="0:0:0.14"/>
+                                </VisualStateGroup.Transitions>
+                                <VisualState x:Name="Normal"/>
+                                <VisualState x:Name="PointerOver">
+                                    <VisualState.Setters>
+                                        <Setter Target="Hover.Opacity" Value="1"/>
+                                    </VisualState.Setters>
+                                </VisualState>
+                                <VisualState x:Name="Pressed">
+                                    <VisualState.Setters>
+                                        <Setter Target="Hover.Opacity" Value="0.55"/>
+                                    </VisualState.Setters>
+                                </VisualState>
+                                <VisualState x:Name="Disabled">
+                                    <VisualState.Setters>
+                                        <Setter Target="RootGrid.Opacity" Value="0.4"/>
+                                    </VisualState.Setters>
+                                </VisualState>
+                            </VisualStateGroup>
+                            <VisualStateGroup x:Name="CheckStates">
+                                <VisualStateGroup.Transitions>
+                                    <VisualTransition GeneratedDuration="0:0:0.16"/>
+                                </VisualStateGroup.Transitions>
+                                <VisualState x:Name="Checked">
+                                    <VisualState.Setters>
+                                        <Setter Target="Fill.Opacity" Value="1"/>
+                                        <Setter Target="Outline.Opacity" Value="0"/>
+                                        <Setter Target="ContentPresenter.Foreground" Value="{ThemeResource OpenedChipCheckedForegroundBrush}"/>
+                                    </VisualState.Setters>
+                                </VisualState>
+                                <VisualState x:Name="Unchecked"/>
+                                <VisualState x:Name="Indeterminate"/>
+                            </VisualStateGroup>
+                        </VisualStateManager.VisualStateGroups>
+                    </Grid>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+</ResourceDictionary>

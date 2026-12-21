@@ -12,8 +12,11 @@ using Windows.Graphics;
 using Windows.System;
 
 namespace OFPlayer_WinUI.Views;
+
 /// <summary>What the tray menu shows; read again while it is open, as playback changes.</summary>
-internal sealed record TrayMenuState(ElementTheme Theme, string Title, string Artist, bool Playing, bool CanPlay, bool CanSkip, bool CapsuleShown, bool CapsuleOpening);
+internal sealed record TrayMenuState(ElementTheme Theme, string Title, string Artist, bool Playing, bool CanPlay, bool CanSkip,
+    bool CapsuleShown, bool CapsuleOpening);
+
 /// <summary>
 /// The tray icon's menu, in a small borderless window of its own: a system menu takes neither the
 /// app's theme nor this layout. It opens at the icon, inside the work area of the icon's display,
@@ -26,6 +29,7 @@ public sealed partial class TrayMenu : UserControl
     private PointInt32 anchor;
     private Size placed;
     private bool closing;
+
     public TrayMenu()
     {
         InitializeComponent();
@@ -34,6 +38,7 @@ public sealed partial class TrayMenu : UserControl
     }
 
     internal event Action<TrayCommand>? Invoked;
+
     internal bool IsOpen => window?.AppWindow.IsVisible == true;
 
     internal void Open(PointInt32 at, TrayMenuState state)
@@ -50,18 +55,15 @@ public sealed partial class TrayMenu : UserControl
     /// <summary>New state for the open menu. It moves only when the new text changes its size.</summary>
     internal void Update(TrayMenuState state)
     {
-        if (!IsOpen)
-            return;
+        if (!IsOpen) return;
         Render(state);
         Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-        if (DesiredSize != placed)
-            Place();
+        if (DesiredSize != placed) Place();
     }
 
     internal void Hide()
     {
-        if (IsOpen)
-            window!.AppWindow.Hide();
+        if (IsOpen) window!.AppWindow.Hide();
     }
 
     internal void Close()
@@ -101,8 +103,7 @@ public sealed partial class TrayMenu : UserControl
     // that display's work area leaves room.
     private void Place()
     {
-        if (window is null)
-            return;
+        if (window is null) return;
         var appWindow = window.AppWindow;
         Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         placed = DesiredSize;
@@ -113,16 +114,14 @@ public sealed partial class TrayMenu : UserControl
         var size = appWindow.Size;
         var x = anchor.X + size.Width <= work.X + work.Width ? anchor.X : anchor.X - size.Width;
         var y = anchor.Y - size.Height >= work.Y ? anchor.Y - size.Height : anchor.Y;
-        appWindow.Move(new PointInt32(Math.Clamp(x, work.X, Math.Max(work.X, work.X + work.Width - size.Width)), Math.Clamp(y, work.Y, Math.Max(work.Y, work.Y + work.Height - size.Height))));
+        appWindow.Move(new PointInt32(
+            Math.Clamp(x, work.X, Math.Max(work.X, work.X + work.Width - size.Width)),
+            Math.Clamp(y, work.Y, Math.Max(work.Y, work.Y + work.Height - size.Height))));
     }
 
     private Window CreateWindow()
     {
-        var host = new Window
-        {
-            Content = this,
-            SystemBackdrop = new DesktopAcrylicBackdrop()
-        };
+        var host = new Window { Content = this, SystemBackdrop = new DesktopAcrylicBackdrop() };
         var presenter = OverlappedPresenter.CreateForContextMenu();
         presenter.IsAlwaysOnTop = true;
         presenter.SetBorderAndTitleBar(true, false);
@@ -132,15 +131,13 @@ public sealed partial class TrayMenu : UserControl
         // Alt+F4 dismisses the menu like any other; only the app closes the window.
         host.AppWindow.Closing += (_, args) =>
         {
-            if (closing)
-                return;
+            if (closing) return;
             args.Cancel = true;
             Hide();
         };
         host.Activated += (_, args) =>
         {
-            if (args.WindowActivationState == WindowActivationState.Deactivated)
-                Hide();
+            if (args.WindowActivationState == WindowActivationState.Deactivated) Hide();
         };
         var handle = Win32Interop.GetWindowFromWindowId(host.AppWindow.Id);
         int round = 2, still = 1;
@@ -156,31 +153,27 @@ public sealed partial class TrayMenu : UserControl
     }
 
     private void OpenClick(object sender, RoutedEventArgs e) => Choose(TrayCommand.Open);
+
     private void CapsuleClick(object sender, RoutedEventArgs e) => Choose(TrayCommand.Capsule);
+
     private void ExitClick(object sender, RoutedEventArgs e) => Choose(TrayCommand.Exit);
+
     private void PreviousClick(object sender, RoutedEventArgs e) => Invoked?.Invoke(TrayCommand.Previous);
+
     private void PlayClick(object sender, RoutedEventArgs e) => Invoked?.Invoke(TrayCommand.PlayPause);
+
     private void NextClick(object sender, RoutedEventArgs e) => Invoked?.Invoke(TrayCommand.Next);
+
     private void MenuKeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (e.Key != VirtualKey.Escape)
-            return;
+        if (e.Key != VirtualKey.Escape) return;
         e.Handled = true;
         Hide();
     }
 
-    [StructLayout(LayoutKind.Sequential)]
-    private struct ScreenPoint
-    {
-        public int X, Y;
-    }
-
-    [DllImport("user32.dll")]
-    private static extern bool SetForegroundWindow(nint window);
-    [DllImport("user32.dll")]
-    private static extern nint MonitorFromPoint(ScreenPoint point, uint flags);
-    [DllImport("shcore.dll")]
-    private static extern int GetDpiForMonitor(nint monitor, int type, out uint dpiX, out uint dpiY);
-    [DllImport("dwmapi.dll")]
-    private static extern int DwmSetWindowAttribute(nint window, int attribute, ref int value, int size);
+    [StructLayout(LayoutKind.Sequential)] private struct ScreenPoint { public int X, Y; }
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(nint window);
+    [DllImport("user32.dll")] private static extern nint MonitorFromPoint(ScreenPoint point, uint flags);
+    [DllImport("shcore.dll")] private static extern int GetDpiForMonitor(nint monitor, int type, out uint dpiX, out uint dpiY);
+    [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(nint window, int attribute, ref int value, int size);
 }

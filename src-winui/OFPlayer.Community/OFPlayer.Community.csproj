@@ -5,11 +5,12 @@
     <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
     <RootNamespace>OFPlayer.Community</RootNamespace>
     <Product>OFPlayer Community</Product>
-    <Version>0.0.0-dev</Version>
+    <Version>26.0.5</Version>
+    <IncludeSourceRevisionInInformationalVersion Condition="'$(Configuration)' == 'Release'">false</IncludeSourceRevisionInInformationalVersion>
     <UseWinUI>true</UseWinUI>
     <WindowsPackageType>None</WindowsPackageType>
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
-    <WebView2EnableCsWinRTProjection>true</WebView2EnableCsWinRTProjection>
+    <WebView2EnableCsWinRTProjection>false</WebView2EnableCsWinRTProjection>
     <SelfContained>true</SelfContained>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <PlatformTarget>x64</PlatformTarget>
@@ -21,7 +22,9 @@
     <CommunityNativeProfile Condition="'$(Configuration)' == 'Release'">release</CommunityNativeProfile>
     <CommunityNativeProfile Condition="'$(CommunityNativeProfile)' == ''">debug</CommunityNativeProfile>
     <CommunityNativeHost Condition="'$(CommunityNativeHost)' == ''">$(CommunityBuildRoot)\native\$(CommunityNativeProfile)\ofplayer-community-host.exe</CommunityNativeHost>
+    <CommunityMusicTools Condition="'$(CommunityMusicTools)' == ''">$(CommunityBuildRoot)\native\$(CommunityNativeProfile)\ofplayer-music-tools.exe</CommunityMusicTools>
   </PropertyGroup>
+  <Import Project="..\WinUIWebView2.targets" />
   <ItemGroup>
     <FrameworkReference Update="Microsoft.NETCore.App" RuntimeFrameworkVersion="10.0.12" />
     <ProjectReference Include="..\OFPlayer.Community.Presentation\OFPlayer.Community.Presentation.csproj" />
@@ -33,10 +36,27 @@
     <EmbeddedResource Include="Services/Locales/*.json" LogicalName="OFPlayer.Localization.%(Filename).json" />
     <Content Include="Assets/**" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="$(CommunityNativeHost)" Link="ofplayer-community-host.exe" CopyToOutputDirectory="Always" CopyToPublishDirectory="Always" />
+    <Content Include="$(CommunityMusicTools)" Link="native\ofplayer-music-tools.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="..\OFPlayer.WindowsMedia\Native\ThirdParty\*-LICENSE.txt" Link="licenses\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <Target Name="VerifyCommunityHost" BeforeTargets="BeforeBuild">
     <Error Condition="!Exists('$(CommunityNativeHost)')" Text="Build the Community native host from this checkout before building WinUI." />
-    <Error Condition="!Exists('Assets/web/immersive.html') Or !Exists('Assets/web/lyric-capsule.html')" Text="Build the embedded player pages from this checkout with scripts/build.ps1." />
+    <Error Condition="!Exists('$(CommunityMusicTools)')" Text="Build the Community music tools worker from this checkout before building WinUI." />
+  </Target>
+  <Target Name="CopyAppPriForPublish" AfterTargets="Publish">
+    <Error Condition="!Exists('$(OutDir)OFPlayer.Community.pri')" Text="WinUI PRI resource index missing from build output: $(OutDir)OFPlayer.Community.pri" />
+    <Copy SourceFiles="$(OutDir)OFPlayer.Community.pri" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+  </Target>
+  <Target Name="CopyCompiledXamlForPublish" AfterTargets="Publish">
+    <ItemGroup>
+      <_WinUiXbf Include="@(Page);@(ApplicationDefinition)">
+        <BuiltPath>$(OutDir)%(RelativeDir)%(Filename).xbf</BuiltPath>
+        <PublishedPath>$(PublishDir)%(RelativeDir)%(Filename).xbf</PublishedPath>
+      </_WinUiXbf>
+    </ItemGroup>
+    <Error Condition="'@(_WinUiXbf)' == ''" Text="No compiled WinUI XBF resources found in $(OutDir)." />
+    <Copy SourceFiles="@(_WinUiXbf->'%(BuiltPath)')"
+          DestinationFiles="@(_WinUiXbf->'%(PublishedPath)')"
+          SkipUnchangedFiles="true" />
   </Target>
 </Project>

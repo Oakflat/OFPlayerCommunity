@@ -53,25 +53,28 @@ pub struct ListeningStatsRequest {
     pub library_id: Option<String>,
     pub days: Option<usize>,
     pub track_limit: Option<usize>,
+    pub artist_limit: Option<usize>,
     pub album_limit: Option<usize>,
     pub album_track_limit: Option<usize>,
     pub timezone_offset_minutes: Option<i32>,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ListeningStatsSummary {
     pub total_seconds: f64,
     pub play_count: usize,
     pub track_count: usize,
     pub album_count: usize,
+    #[serde(default)]
+    pub artist_count: usize,
     pub active_days: usize,
     pub peak_day: Option<String>,
     pub peak_day_seconds: f64,
     pub longest_streak_days: usize,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ListeningStatsDailyBucket {
     pub date: String,
@@ -79,7 +82,7 @@ pub struct ListeningStatsDailyBucket {
     pub play_count: usize,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ListeningStatsTrackRank {
     pub track_id: String,
@@ -93,7 +96,18 @@ pub struct ListeningStatsTrackRank {
     pub play_count: usize,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListeningStatsArtistRank {
+    pub key: String,
+    pub artist: String,
+    pub artwork: String,
+    pub listen_seconds: f64,
+    pub play_count: usize,
+    pub track_count: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ListeningStatsAlbumGroup {
     pub key: String,
@@ -106,7 +120,7 @@ pub struct ListeningStatsAlbumGroup {
     pub tracks: Vec<ListeningStatsTrackRank>,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ListeningStatsSnapshot {
     pub generated_at: String,
@@ -115,6 +129,8 @@ pub struct ListeningStatsSnapshot {
     pub summary: ListeningStatsSummary,
     pub daily: Vec<ListeningStatsDailyBucket>,
     pub top_tracks: Vec<ListeningStatsTrackRank>,
+    #[serde(default)]
+    pub top_artists: Vec<ListeningStatsArtistRank>,
     pub album_groups: Vec<ListeningStatsAlbumGroup>,
 }
 
@@ -391,8 +407,11 @@ pub struct NavigationQueryRequest {
 pub struct CollectionTrackQueryRequest {
     pub active_library: Option<String>,
     pub active_collection_ref: Option<String>,
+    #[serde(default)]
     pub search_query: String,
+    #[serde(default)]
     pub type_filter: String,
+    #[serde(default)]
     pub sort_option: String,
     pub offset: Option<usize>,
     pub limit: Option<usize>,
@@ -407,8 +426,11 @@ pub struct GroupTrackQueryRequest {
     pub group_kind: String,
     pub group_key: String,
     pub active_library: Option<String>,
+    #[serde(default)]
     pub search_query: String,
+    #[serde(default)]
     pub type_filter: String,
+    #[serde(default)]
     pub sort_option: String,
     pub offset: Option<usize>,
     pub limit: Option<usize>,

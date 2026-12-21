@@ -122,10 +122,40 @@ fn emit_watch_event(sink: &StorageWatchSink, storage_root: Option<&Path>, event:
 }
 
 fn should_forward_event(event: &Event) -> bool {
+    use notify::event::ModifyKind;
     matches!(
         event.kind,
-        EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_)
+        EventKind::Create(_)
+            | EventKind::Remove(_)
+            | EventKind::Modify(
+                ModifyKind::Data(_) | ModifyKind::Name(_) | ModifyKind::Any | ModifyKind::Other
+            )
     )
+}
+
+#[cfg(test)]
+#[test]
+fn only_content_and_path_changes_trigger_audio_rescans() {
+    use notify::event::{CreateKind, DataChange, MetadataKind, ModifyKind, RemoveKind, RenameMode};
+    for kind in [
+        EventKind::Create(CreateKind::File),
+        EventKind::Remove(RemoveKind::File),
+        EventKind::Modify(ModifyKind::Data(DataChange::Content)),
+        EventKind::Modify(ModifyKind::Name(RenameMode::Both)),
+        EventKind::Modify(ModifyKind::Any),
+        EventKind::Modify(ModifyKind::Other),
+    ] {
+        assert!(should_forward_event(&Event::new(kind)));
+    }
+    for kind in [
+        MetadataKind::Any,
+        MetadataKind::AccessTime,
+        MetadataKind::WriteTime,
+    ] {
+        assert!(!should_forward_event(&Event::new(EventKind::Modify(
+            ModifyKind::Metadata(kind)
+        ))));
+    }
 }
 
 fn event_invalidates_index(event: &Event) -> bool {

@@ -46,22 +46,22 @@
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <b>沉浸播放</b><br>
-      <sub>封面背景与定时歌词，页面由本仓 <code>web/</code> 的 Vue 源码构建，运行在 WebView2 中。</sub>
+      <b>纯原生沉浸播放</b><br>
+      <sub>基于 D3D11/HLSL 流体着色器与定时歌词的纯原生 WinUI 3 沉浸页，支持 0px 贴边全屏，无需 WebView2。</sub>
     </td>
     <td width="50%" valign="top">
-      <b>桌面歌词胶囊</b><br>
-      <sub>悬浮在桌面上的歌词，外观可在设置中调整。</sub>
+      <b>纯原生桌面歌词胶囊</b><br>
+      <sub>零 WebView2 的原生桌面悬浮歌词窗口，支持位置锁定、实时频谱律动与丰富的外观自定义。</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <b>浅色 / 深色</b><br>
-      <sub>浅色与深色主题，正在播放的封面可作为背景。</sub>
+      <b>动态背景与冬日主题</b><br>
+      <sub>浅色 / 深色主题、D3D11 封面模糊与深度亚克力背景，支持季节性冬日装饰主题。</sub>
     </td>
     <td width="50%" valign="top">
-      <b>托盘常驻</b><br>
-      <sub>主线托盘菜单、最小化到托盘与关闭行为设置。</sub>
+      <b>刮削器、工具箱与托盘常驻</b><br>
+      <sub>内置本地元数据刮削、音乐工具箱、独立文件播放器、任务栏封面预览与主线托盘常驻。</sub>
     </td>
   </tr>
 </table>
@@ -79,10 +79,10 @@
 
 <table>
   <tr><th width="140" align="left">模块</th><th align="left">支持能力</th></tr>
-  <tr><td><b>本机音乐</b></td><td>文件与目录导入、专辑/歌手浏览、搜索筛选、歌单、收藏、播放历史、队列编辑与排序、定时歌词、封面与歌曲详情、输出设备选择</td></tr>
-  <tr><td><b>播放界面</b></td><td>主线播放栏、沉浸播放、桌面歌词胶囊、主题与封面背景、托盘和关闭行为设置</td></tr>
+  <tr><td><b>本机音乐</b></td><td>并行快速索引、专辑年份/歌手浏览、音频元数据总览、搜索筛选、无限制曲库与歌单、收藏、M3U 导入、听歌统计日历、队列编辑与排序、TTML/LRC 定时歌词与偏移写回、多引擎音频输出（Default/WASAPI/XAudio2/DSD）与信号链路透视</td></tr>
+  <tr><td><b>播放与工具</b></td><td>主线播放栏、纯原生 D3D11 沉浸播放与歌词胶囊、D3D11 动态背景、11 源本地元数据刮削器、独立音乐工具箱、独立文件播放器、任务栏封面预览、托盘与关闭行为设置</td></tr>
   <tr><td><b>第三方媒体库</b></td><td>用户配置的 WebDAV、Navidrome/Subsonic；连接管理、浏览及下载缓存播放</td></tr>
-  <tr><td><b>本机视频</b></td><td>本地视频文件播放、外挂/内嵌字幕加载、倍速调节、全屏沉浸播放、播放进度自动恢复</td></tr>
+  <tr><td><b>本机视频</b></td><td>本地视频文件播放、外挂/内嵌字幕（含 UTF-8/BOM 规范化、时间同步、外观与台词检索）、倍速、A–B 循环、逐帧定位、截图、贴边全屏与播放进度自动恢复</td></tr>
 </table>
 
 > [!NOTE]
@@ -95,15 +95,15 @@
 
 ```mermaid
 flowchart LR
-    UI["WinUI 3 界面<br/>曲库 · 播放栏 · 歌词 · 队列 · 托盘"]
-    Web["Vue + WebView2<br/>沉浸播放 · 歌词胶囊"]
+    UI["纯原生 WinUI 3 + D3D11<br/>曲库 · 播放栏 · 沉浸页 · 歌词胶囊 · 工具箱"]
     Video["Windows Media<br/>本机视频"]
-    Host["Rust host<br/>播放会话"]
-    Core["Rust 内核<br/>音频 · 曲库 · 歌词 · 媒体库"]
+    Tools["Rust 工具进程<br/>music-tools"]
+    Host["Rust host<br/>播放会话 · 音频引擎 · 刮削器"]
+    Core["Rust 内核<br/>音频 · 快速索引 · 歌词 · 媒体库"]
 
     UI -- 本地进程通信 --> Host
     Host --> Core
-    UI --> Web
+    UI --> Tools
     UI --> Video
 ```
 
@@ -115,12 +115,13 @@ flowchart LR
 
 | 路径 | 职责 |
 | :--- | :--- |
-| `crates/community-core` | 本地音频、曲库、歌词、导入、第三方媒体库与旧数据迁移 |
-| `crates/community-host` | 音乐播放会话和本地进程通信 |
-| `src-winui/OFPlayer.Community` | WinUI 界面和系统媒体控制 |
+| `crates/community-core` | 本地音频引擎、快速索引、曲库、歌词、导入、元数据刮削服务、第三方媒体库与旧数据迁移 |
+| `crates/community-host` | 音乐播放会话、实时电平与本地进程通信 |
+| `crates/music-scraper` | 本地多源音乐元数据与歌词/头像刮削库 |
+| `crates/music-tools` | 独立本地音乐工具工作进程（`ofplayer-music-tools.exe`） |
+| `src-winui/OFPlayer.Community` | 纯原生 WinUI 3 界面、D3D11/HLSL 沉浸与背景、系统媒体控制与任务栏预览 |
 | `src-winui/OFPlayer.Community.Presentation` | 主线播放器的纯展示、协议与交互逻辑 |
 | `src-winui/OFPlayer.WindowsMedia` | Windows 本地视频后端 |
-| `web` | 从源码构建的沉浸播放和歌词胶囊页面 |
 | `src-winui/*.Tests`、`tests` | 托管测试、协议测试、原生进程契约与依赖边界测试 |
 
 </details>
@@ -137,14 +138,13 @@ flowchart LR
 | 工具 | 用途 |
 | :--- | :--- |
 | PowerShell 7 | 运行构建脚本 |
-| Rustup | Rust 工具链，构建音乐内核与 host |
-| .NET SDK | 构建 WinUI 客户端 |
-| Node.js 与 npm | 构建沉浸页和歌词胶囊 |
+| Rustup | Rust 工具链，构建音乐内核、host 与工具进程 |
+| .NET SDK | 构建纯原生 WinUI 客户端 |
 | Visual Studio Build Tools | C++ x64 编译工具与 Windows SDK |
 
 ### 编译与运行
 
-在仓库根目录打开 PowerShell 7，从当前源码依次构建嵌入页面、Rust 内核与 WinUI 客户端：
+在仓库根目录打开 PowerShell 7，从当前源码依次构建 Rust 工作区与纯原生 WinUI 客户端（无需 Node.js / WebView2）：
 
 ```powershell
 git clone https://github.com/Oakflat/OFPlayerCommunity.git

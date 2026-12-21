@@ -43,6 +43,50 @@ public static class BackdropPixels
         }
     }
 
+    /// <summary>
+    /// Compresses bright highlights in a decoded BGRA backdrop for Dark Mode while preserving
+    /// colour richness, so even a white-background custom wallpaper keeps dark-theme white text
+    /// cleanly legible at every strength setting.
+    /// </summary>
+    public static void ApplyDarkToneMap(byte[] bgra, int width, int height)
+    {
+        if (width <= 0 || height <= 0) return;
+        var count = width * height;
+        if (bgra.Length < count * 4) throw new ArgumentException("Pixel buffer is smaller than the image.", nameof(bgra));
+
+        const double saturation = 1.15;
+        const double exposure = 0.52;
+        const double knee = 64.0;
+        const double rolloff = 0.24;
+
+        for (var i = 0; i < count; i++)
+        {
+            var at = i * 4;
+            var b = (double)bgra[at];
+            var g = (double)bgra[at + 1];
+            var r = (double)bgra[at + 2];
+
+            var gray = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            r = Math.Clamp(gray + (r - gray) * saturation, 0, 255) * exposure;
+            g = Math.Clamp(gray + (g - gray) * saturation, 0, 255) * exposure;
+            b = Math.Clamp(gray + (b - gray) * saturation, 0, 255) * exposure;
+
+            var lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            if (lum > knee)
+            {
+                var scale = (knee + (lum - knee) * rolloff) / lum;
+                r *= scale;
+                g *= scale;
+                b *= scale;
+            }
+
+            bgra[at] = (byte)Math.Clamp((int)Math.Round(b), 0, 255);
+            bgra[at + 1] = (byte)Math.Clamp((int)Math.Round(g), 0, 255);
+            bgra[at + 2] = (byte)Math.Clamp((int)Math.Round(r), 0, 255);
+            bgra[at + 3] = 255;
+        }
+    }
+
     private static void Blur(byte[] source, byte[] target, int width, int height, int radius, bool horizontal)
     {
         var lines = horizontal ? height : width;

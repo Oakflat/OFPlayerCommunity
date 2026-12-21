@@ -2,12 +2,14 @@ using OFPlayer.WinUI.Core.Playback;
 using OFPlayer_WinUI.Services;
 
 namespace OFPlayer_WinUI.ViewModels;
+
 public sealed partial class MainViewModel
 {
     private AudioEngineStatus? audioEngineStatus;
     private bool audioEngineBusy;
     private string? audioEngineRequestError;
     private long audioEngineRequestVersion;
+
     public AudioEngineStatus? AudioEngineStatus => audioEngineStatus;
     public bool AudioEngineBusy => audioEngineBusy;
     /// <summary>String-table key for the last refused or unconfirmed change; the host's text goes to the log.</summary>
@@ -21,15 +23,7 @@ public sealed partial class MainViewModel
         audioEngineRequestError = null;
         audioEngineBusy = false;
         outputDevices = Models.PlaybackOutputDevicesSnapshot.Empty;
-        if (playback.SignalPath is not null)
-        {
-            playback = playback with
-            {
-                SignalPath = null
-            };
-            RaisePropertyChanged(nameof(Playback));
-        }
-
+        if (playback.SignalPath is not null) { playback = playback with { SignalPath = null }; RaisePropertyChanged(nameof(Playback)); }
         RaisePropertyChanged(nameof(AudioEngineStatus));
         RaisePropertyChanged(nameof(AudioEngineRequestError));
         RaisePropertyChanged(nameof(AudioEngineBusy));
@@ -39,8 +33,7 @@ public sealed partial class MainViewModel
 
     public async Task RefreshAudioEngineAsync(bool clearRequestError = true)
     {
-        if (client is null)
-            return;
+        if (client is null) return;
         var requestVersion = Interlocked.Increment(ref audioEngineRequestVersion);
         try
         {
@@ -48,11 +41,9 @@ public sealed partial class MainViewModel
             var status = OFPlayer.WinUI.Core.Playback.AudioEngineStatus.Parse(result);
             post(() =>
             {
-                if (requestVersion != Interlocked.Read(ref audioEngineRequestVersion))
-                    return;
+                if (requestVersion != Interlocked.Read(ref audioEngineRequestVersion)) return;
                 audioEngineStatus = status;
-                if (clearRequestError)
-                    audioEngineRequestError = null;
+                if (clearRequestError) audioEngineRequestError = null;
                 RaisePropertyChanged(nameof(AudioEngineStatus));
                 RaisePropertyChanged(nameof(AudioEngineRequestError));
             });
@@ -62,8 +53,7 @@ public sealed partial class MainViewModel
             PreviewLog.Write($"audio engine status failed: {error.GetType().Name}: {error.Message}");
             post(() =>
             {
-                if (requestVersion != Interlocked.Read(ref audioEngineRequestVersion))
-                    return;
+                if (requestVersion != Interlocked.Read(ref audioEngineRequestVersion)) return;
                 audioEngineRequestError = AudioOutputPresentation.FailureKey(error);
                 RaisePropertyChanged(nameof(AudioEngineRequestError));
             });
@@ -72,8 +62,7 @@ public sealed partial class MainViewModel
 
     public async Task SetAudioEngineAsync(string engine)
     {
-        if (client is null || audioEngineBusy || audioEngineStatus is null || !audioEngineStatus.CanSelect(engine))
-            return;
+        if (client is null || audioEngineBusy || audioEngineStatus is null || !audioEngineStatus.CanSelect(engine)) return;
         audioEngineBusy = true;
         var requestVersion = Interlocked.Increment(ref audioEngineRequestVersion);
         RaisePropertyChanged(nameof(AudioEngineBusy));
@@ -83,8 +72,7 @@ public sealed partial class MainViewModel
             var status = OFPlayer.WinUI.Core.Playback.AudioEngineStatus.Parse(result);
             post(() =>
             {
-                if (requestVersion != Interlocked.Read(ref audioEngineRequestVersion))
-                    return;
+                if (requestVersion != Interlocked.Read(ref audioEngineRequestVersion)) return;
                 audioEngineStatus = status;
                 audioEngineRequestError = null;
                 RaisePropertyChanged(nameof(AudioEngineStatus));
@@ -100,7 +88,7 @@ public sealed partial class MainViewModel
             {
                 PreviewLog.Write($"audio engine playback refresh failed: {error.Message}");
             }
-        // The host owns audioEngine persistence. Never write it from the UI.
+            // The host owns audioEngine persistence. Never write it from the UI.
         }
         catch (Exception error)
         {
@@ -110,8 +98,7 @@ public sealed partial class MainViewModel
             var failedVersion = Interlocked.Read(ref audioEngineRequestVersion);
             post(() =>
             {
-                if (failedVersion != Interlocked.Read(ref audioEngineRequestVersion))
-                    return;
+                if (failedVersion != Interlocked.Read(ref audioEngineRequestVersion)) return;
                 audioEngineRequestError = AudioOutputPresentation.FailureKey(error);
                 RaisePropertyChanged(nameof(AudioEngineRequestError));
             });
@@ -125,4 +112,5 @@ public sealed partial class MainViewModel
             });
         }
     }
+
 }

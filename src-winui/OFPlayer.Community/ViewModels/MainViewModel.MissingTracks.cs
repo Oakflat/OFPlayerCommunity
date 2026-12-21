@@ -1,8 +1,15 @@
 using System.Text.Json;
 
 namespace OFPlayer_WinUI.ViewModels;
+
 public sealed record MissingTrackCandidate(string TrackId, string Title, string SourcePath, int PlaylistRelationCount);
-public sealed record MissingTracksReview(string LibraryId, string ScanId, IReadOnlyList<MissingTrackCandidate> Tracks, int? AffectedPlaylistCount, int MissingTotal)
+
+public sealed record MissingTracksReview(
+    string LibraryId,
+    string ScanId,
+    IReadOnlyList<MissingTrackCandidate> Tracks,
+    int? AffectedPlaylistCount,
+    int MissingTotal)
 {
     public int RelationCount => Tracks.Sum(track => track.PlaylistRelationCount);
     public bool IsTruncated => MissingTotal > Tracks.Count;
@@ -12,12 +19,26 @@ public sealed partial class MainViewModel
 {
     private MissingTracksReview? pendingMissingTracksReview;
     private bool isMissingCleanupRunning;
-    public MissingTracksReview? PendingMissingTracksReview { get => pendingMissingTracksReview; private set => SetProperty(ref pendingMissingTracksReview, value); }
-    public bool IsMissingCleanupRunning { get => isMissingCleanupRunning; private set => SetProperty(ref isMissingCleanupRunning, value); }
+
+    public MissingTracksReview? PendingMissingTracksReview
+    {
+        get => pendingMissingTracksReview;
+        private set => SetProperty(ref pendingMissingTracksReview, value);
+    }
+
+    public bool IsMissingCleanupRunning
+    {
+        get => isMissingCleanupRunning;
+        private set => SetProperty(ref isMissingCleanupRunning, value);
+    }
 
     private void SetMissingTracksReviewFromScan(JsonElement result, string libraryId)
     {
-        if (result.ValueKind != JsonValueKind.Object || !result.TryGetProperty("missingScanId", out var scanIdElement) || scanIdElement.ValueKind != JsonValueKind.String || !result.TryGetProperty("missingTracks", out var tracksElement) || tracksElement.ValueKind != JsonValueKind.Array)
+        if (result.ValueKind != JsonValueKind.Object ||
+            !result.TryGetProperty("missingScanId", out var scanIdElement) ||
+            scanIdElement.ValueKind != JsonValueKind.String ||
+            !result.TryGetProperty("missingTracks", out var tracksElement) ||
+            tracksElement.ValueKind != JsonValueKind.Array)
         {
             return;
         }
@@ -31,7 +52,9 @@ public sealed partial class MainViewModel
         var candidates = new List<MissingTrackCandidate>();
         foreach (var item in tracksElement.EnumerateArray())
         {
-            if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty("trackId", out var idElement) || idElement.ValueKind != JsonValueKind.String)
+            if (item.ValueKind != JsonValueKind.Object ||
+                !item.TryGetProperty("trackId", out var idElement) ||
+                idElement.ValueKind != JsonValueKind.String)
             {
                 continue;
             }
@@ -42,9 +65,15 @@ public sealed partial class MainViewModel
                 continue;
             }
 
-            var title = item.TryGetProperty("title", out var titleElement) && titleElement.ValueKind == JsonValueKind.String ? titleElement.GetString() ?? string.Empty : string.Empty;
-            var path = item.TryGetProperty("sourcePath", out var pathElement) && pathElement.ValueKind == JsonValueKind.String ? pathElement.GetString() ?? string.Empty : string.Empty;
-            var relations = item.TryGetProperty("playlistRelationCount", out var countElement) && countElement.ValueKind == JsonValueKind.Number ? countElement.GetInt32() : 0;
+            var title = item.TryGetProperty("title", out var titleElement) &&
+                titleElement.ValueKind == JsonValueKind.String
+                ? titleElement.GetString() ?? string.Empty : string.Empty;
+            var path = item.TryGetProperty("sourcePath", out var pathElement) &&
+                pathElement.ValueKind == JsonValueKind.String
+                ? pathElement.GetString() ?? string.Empty : string.Empty;
+            var relations = item.TryGetProperty("playlistRelationCount", out var countElement) &&
+                countElement.ValueKind == JsonValueKind.Number
+                ? countElement.GetInt32() : 0;
             candidates.Add(new MissingTrackCandidate(id, title, path, Math.Max(0, relations)));
         }
 
@@ -53,8 +82,12 @@ public sealed partial class MainViewModel
             return;
         }
 
-        int? affectedPlaylists = result.TryGetProperty("affectedPlaylistCount", out var playlistCount) && playlistCount.ValueKind == JsonValueKind.Number ? Math.Max(0, playlistCount.GetInt32()) : null;
-        var missingTotal = result.TryGetProperty("missingTotal", out var totalElement) && totalElement.ValueKind == JsonValueKind.Number ? Math.Max(candidates.Count, totalElement.GetInt32()) : candidates.Count;
+        int? affectedPlaylists = result.TryGetProperty("affectedPlaylistCount", out var playlistCount) &&
+            playlistCount.ValueKind == JsonValueKind.Number
+            ? Math.Max(0, playlistCount.GetInt32()) : null;
+        var missingTotal = result.TryGetProperty("missingTotal", out var totalElement) &&
+            totalElement.ValueKind == JsonValueKind.Number
+            ? Math.Max(candidates.Count, totalElement.GetInt32()) : candidates.Count;
         var review = new MissingTracksReview(libraryId, scanId, candidates, affectedPlaylists, missingTotal);
         post(() => PendingMissingTracksReview = review);
     }
@@ -101,10 +134,24 @@ public sealed partial class MainViewModel
         {
             // The host's one-shot scan snapshot and filesystem recheck are the
             // only authority for deletion. Never route this through generic delete.
-            var result = await activeClient.SendAsync("desktop_library_confirm_missing_cleanup", new { libraryId = review.LibraryId, missingScanId = review.ScanId, trackIds = review.Tracks.Select(track => track.TrackId).ToArray(), }, CancellationToken.None);
+            var result = await activeClient.SendAsync(
+                "desktop_library_confirm_missing_cleanup",
+                new
+                {
+                    libraryId = review.LibraryId,
+                    missingScanId = review.ScanId,
+                    trackIds = review.Tracks.Select(track => track.TrackId).ToArray(),
+                },
+                CancellationToken.None);
+
             ApplyCommandResult(result);
-            var deleted = result.ValueKind == JsonValueKind.Object && result.TryGetProperty("deletedTrackIds", out var deletedElement) && deletedElement.ValueKind == JsonValueKind.Array ? deletedElement.GetArrayLength() : 0;
-            var skipped = result.ValueKind == JsonValueKind.Object && result.TryGetProperty("skippedTrackIds", out var skippedElement) && skippedElement.ValueKind == JsonValueKind.Array ? skippedElement.GetArrayLength() : 0;
+            var deleted = result.ValueKind == JsonValueKind.Object &&
+                result.TryGetProperty("deletedTrackIds", out var deletedElement) &&
+                deletedElement.ValueKind == JsonValueKind.Array ? deletedElement.GetArrayLength() : 0;
+            var skipped = result.ValueKind == JsonValueKind.Object &&
+                result.TryGetProperty("skippedTrackIds", out var skippedElement) &&
+                skippedElement.ValueKind == JsonValueKind.Array ? skippedElement.GetArrayLength() : 0;
+
             post(() =>
             {
                 if (ReferenceEquals(PendingMissingTracksReview, review))
@@ -112,7 +159,10 @@ public sealed partial class MainViewModel
                     PendingMissingTracksReview = null;
                 }
             });
-            await RefreshAfterMutationAsync(skipped > 0 ? Services.Localization.Format("missing.done.kept", ("count", deleted.ToString()), ("kept", skipped.ToString())) : Services.Localization.Format(review.IsTruncated ? "missing.done.partial" : "missing.done", ("count", deleted.ToString())));
+            await RefreshAfterMutationAsync(
+                skipped > 0
+                    ? Services.Localization.Format("missing.done.kept", ("count", deleted.ToString()), ("kept", skipped.ToString()))
+                    : Services.Localization.Format(review.IsTruncated ? "missing.done.partial" : "missing.done", ("count", deleted.ToString())));
         }
         catch (Exception error)
         {

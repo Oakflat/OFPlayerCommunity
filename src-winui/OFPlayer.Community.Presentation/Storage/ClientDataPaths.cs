@@ -6,12 +6,12 @@ public sealed record ClientDataPaths(string Root, string VideoRoot, bool HasExpl
     public static ClientDataPaths Resolve(string? overrideRoot, string localAppData)
     {
         var explicitRoot = !string.IsNullOrWhiteSpace(overrideRoot);
-        var root = explicitRoot ? overrideRoot! : Path.Combine(localAppData, "ofplayer-winui");
+        var root = explicitRoot ? overrideRoot! : Path.Combine(localAppData, "ofplayer-community");
         if (!Path.IsPathFullyQualified(root) || (!explicitRoot && !Path.IsPathFullyQualified(localAppData)))
             throw new IOException("client-data-root-invalid");
         root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
         var parent = Path.GetDirectoryName(root);
         if (string.IsNullOrWhiteSpace(parent)) throw new IOException("client-data-root-invalid");
-        return new(root, Path.Combine(parent, "OFPlayer.Video"), explicitRoot);
+        return new(root, root, explicitRoot);
     }
 }

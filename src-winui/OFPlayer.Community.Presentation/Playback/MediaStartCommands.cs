@@ -8,7 +8,5 @@ public static class MediaStartCommands
         or "playback_session_next" or "playback_session_previous" or "playback_session_handle_ended"
         or "playback_play_loaded" or "playback_remote_load" or "playback_play_external"
         or "playback_seek" or "playback_seek_loaded"
-        or "playback_recover_output" or "playback_set_audio_engine" or "playback_set_output_device"
-        or "together_v2_preconnect" or "together_v2_start"
-        or "mobile_handoff_start_host" or "mobile_handoff_take_back_playback";
+        or "playback_recover_output" or "playback_set_audio_engine" or "playback_set_output_device";
 }

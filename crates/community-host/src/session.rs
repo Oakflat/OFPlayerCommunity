@@ -1,10 +1,14 @@
 pub mod frontend;
 use ofplayer_community_core::{
-    desktop_state::DesktopStateStore, desktop_types::*, lyrics, playback::*, storage,
+    app_paths::{existing_local_file as local_file, existing_local_path as local_path},
+    desktop_state::DesktopStateStore,
+    desktop_types::*,
+    lyrics,
+    playback::*,
+    storage,
 };
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
 
 fn decode<T: DeserializeOwned>(value: Value) -> Result<T, String> {
     serde_json::from_value(value).map_err(|e| e.to_string())
@@ -19,26 +23,6 @@ fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
         .filter(|s| !s.is_empty())
         .ok_or_else(|| format!("Missing {key}"))
 }
-fn local_file(path: &str) -> Result<PathBuf, String> {
-    let path = path.strip_prefix("\\\\?\\").unwrap_or(path);
-    let bytes = path.as_bytes();
-    if bytes.len() < 3
-        || !bytes[0].is_ascii_alphabetic()
-        || bytes[1] != b':'
-        || !matches!(bytes[2], b'/' | b'\\')
-        || path[2..].contains(':')
-    {
-        return Err("Community accepts local media files only".into());
-    }
-    let canonical = Path::new(path)
-        .canonicalize()
-        .map_err(|e| format!("Media file unavailable: {e}"))?;
-    if !canonical.is_file() || canonical.to_string_lossy().starts_with("\\\\?\\UNC\\") {
-        return Err("Local media file required".into());
-    }
-    Ok(canonical)
-}
-
 pub struct Session {
     state: DesktopStateStore,
     player: PlaybackManager,
@@ -49,30 +33,6 @@ pub struct Session {
     watch: ofplayer_community_core::watcher::StorageWatchManager,
     watch_sender: std::sync::mpsc::Sender<Value>,
     watch_events: std::sync::mpsc::Receiver<Value>,
-}
-pub fn import_files(args: Value) -> Result<Value, String> {
-    let request: storage::PrepareTrackImportsRequest = decode(args)?;
-    if request.files.len() > 20000 {
-        return Err("Too many files in one import".into());
-    }
-    for file in &request.files {
-        local_file(&file.source_path)?;
-    }
-    let library = request.library_id.clone();
-    let report = storage::prepare_track_imports_with_progress(request, |_| {})?;
-    let tracks = report
-        .tracks
-        .into_iter()
-        .map(encode)
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut state = DesktopStateStore::default();
-    state.initialize()?;
-    encode(
-        state.import_library_prepared_tracks(&LibraryPreparedTrackImportRequest {
-            library_id: library,
-            tracks,
-        })?,
-    )
 }
 impl Session {
     pub fn open() -> Result<Self, String> {
@@ -96,6 +56,11 @@ impl Session {
             preferences["volume"].as_f64().unwrap_or(0.5)
         };
         player.set_volume(VolumeRequest { volume });
+        if let Some(engine) = preferences["audioEngine"].as_str() {
+            if let Err(error) = player.set_audio_engine(engine) {
+                eprintln!("[community-host] preferred audio engine unavailable: {error}");
+            }
+        }
         if let Some(id) = preferences["playbackOutputDeviceId"].as_str() {
             if let Err(error) = player.set_output_device_preference(OutputDevicePreferenceRequest {
                 device_id: Some(id.into()),
@@ -120,6 +85,9 @@ impl Session {
             watch_events,
         })
     }
+    pub fn playback_snapshot(&mut self) -> PlaybackSnapshot {
+        self.player.snapshot()
+    }
     pub fn snapshot(&mut self) -> Result<Value, String> {
         Ok(json!({"playback":self.player.snapshot(),"session":self.state.load_session_snapshot()?}))
     }
@@ -136,7 +104,7 @@ impl Session {
     }
     pub fn shutdown(&mut self) -> Result<(), String> {
         self.watch.stop();
-        self.player.pause();
+        self.player.pause_confirmed()?;
         self.persist()?;
         self.player.reset();
         Ok(())
@@ -203,10 +171,14 @@ impl Session {
             .or_else(|| saved.queue_track_ids.first().cloned())
             .ok_or("The queue is empty")?;
         if self.player.snapshot().active_track_id.as_deref() == Some(&id) {
-            self.player.play()?;
+            let was_playing = self.player.snapshot().status == PlaybackStatus::Playing;
+            let playback = self.player.play()?;
             self.music_suspended = false;
-            self.ended = self.player.snapshot().ended_counter;
+            self.ended = playback.ended_counter;
             self.persist()?;
+            if !was_playing {
+                self.history(&id, "played", playback.current_time)?;
+            }
             self.snapshot()
         } else {
             self.select(&id, None, true, saved.current_time)
@@ -330,7 +302,7 @@ impl Session {
             }
             "playback.play" => self.play_current(),
             "playback.pause" => {
-                let state = self.player.pause();
+                let state = self.player.pause_confirmed()?;
                 self.ended = state.ended_counter;
                 self.persist()?;
                 if let Some(id) = state.active_track_id {
@@ -356,7 +328,7 @@ impl Session {
             }
             "playback.suspend" => {
                 self.music_suspended = true;
-                let state = self.player.suspend_output();
+                let state = self.player.suspend_output()?;
                 self.ended = state.ended_counter;
                 self.persist()?;
                 self.snapshot()

@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text.Json;
 
@@ -72,7 +73,7 @@ internal sealed class DailyActivity : IAsyncDisposable
             await SaveAsync(state);
             using var request = new HttpRequestMessage(HttpMethod.Post, "https://api.ofplayer.org/v1/telemetry/activity")
             {
-                Content = JsonContent.Create(new { day, dailyId = state.DailyId, platform = "windows", appVersion = "0.0.0-community.dev", releaseChannel = "dev" })
+                Content = JsonContent.Create(new { day, dailyId = state.DailyId, platform = "windows", appVersion = CurrentAppVersion(), releaseChannel = CurrentReleaseChannel() })
             };
             request.Headers.Add("X-OFPlayer-Trace-Id", Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant());
             using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, lifetime.Token);
@@ -104,6 +105,24 @@ internal sealed class DailyActivity : IAsyncDisposable
         }
         finally { if (File.Exists(temp)) File.Delete(temp); }
     }
+
+    private static string CurrentAppVersion()
+    {
+        var info = typeof(DailyActivity).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        if (!string.IsNullOrWhiteSpace(info))
+        {
+            var plus = info.IndexOf('+');
+            return plus > 0 ? info[..plus] : info;
+        }
+        return typeof(DailyActivity).Assembly.GetName().Version?.ToString(3) ?? "26.0.5";
+    }
+
+    private static string CurrentReleaseChannel() =>
+#if DEBUG || OFPLAYER_DEV
+        "dev";
+#else
+        "stable";
+#endif
 
     public async ValueTask DisposeAsync()
     {

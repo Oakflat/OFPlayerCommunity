@@ -21,5 +21,23 @@ pub mod storage_maintenance;
 pub mod system_media;
 pub mod watcher;
 
+pub mod album_year_browse;
+pub mod audio_realtime;
+mod browse_cache;
+mod buffered_audio_source;
 pub mod catalog_browse;
+mod dsd_container;
+mod dsd_filter;
 pub mod external_sources;
+pub mod fast_index;
+pub mod file_tracking;
+mod metadata_container;
+pub mod playlist_import;
+pub mod scraper_service;
+mod scraper_store;
+pub mod stored_audio_metadata;
+mod ttml;
+#[cfg(target_os = "windows")]
+mod wasapi_output;
+#[cfg(target_os = "windows")]
+mod xaudio_output;

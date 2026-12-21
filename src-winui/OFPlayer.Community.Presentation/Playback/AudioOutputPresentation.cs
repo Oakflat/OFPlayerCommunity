@@ -52,6 +52,7 @@ public static class AudioOutputPresentation
 
     public static string EngineKey(string id) => id switch
     {
+        "wasapi-shared" => "WASAPI shared",
         "xaudio2" => "settings.playback.audioEngine.xaudio2",
         "wasapi-exclusive" => "settings.playback.audioEngine.exclusive",
         _ => "settings.playback.audioEngine.default",
@@ -129,7 +130,7 @@ public static class AudioOutputPresentation
         return new(choices, index, true, text("audio.device.preferredMissing", ("device", fallback)));
     }
 
-    public static AudioPathView Path(AudioPathInput input, CultureInfo culture, AudioCopy text)
+    public static AudioPathView Path(AudioPathInput input, CultureInfo culture, AudioCopy text, bool includeEngineeringDetails = false)
     {
         var unknown = text("audio.path.unknown");
         if (!input.Connected || input.Origin == AudioPlaybackOrigin.None || input.SignalPath is not { } path)
@@ -193,7 +194,7 @@ public static class AudioOutputPresentation
         if (path.SoftwareVolume) facts.Add(text("audio.path.softwareVolume"));
         if (path.SoftwareMixer) facts.Add(text("audio.path.softwareMixer"));
         // The host reports no completed bit-exact measurement; never promote a flag to a badge.
-        facts.Add(text("audio.path.bitPerfectUnverified"));
+        if (includeEngineeringDetails) facts.Add(text("audio.path.bitPerfectUnverified"));
 
         var summary = new List<string>
         {
@@ -202,7 +203,7 @@ public static class AudioOutputPresentation
                 ("output", Join(Rate(path.Output.SampleRate), outputSample))),
         };
         if (path.Resampled) summary.Add(text("audio.path.resampledShort"));
-        summary.Add(text("audio.path.bitPerfectUnverified"));
+        if (includeEngineeringDetails) summary.Add(text("audio.path.bitPerfectUnverified"));
         return new(true, string.Join(" · ", summary), stages, facts);
     }
 

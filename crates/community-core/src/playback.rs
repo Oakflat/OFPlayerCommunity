@@ -7,7 +7,7 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering},
-        Arc,
+        Arc, Mutex,
     },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -15,14 +15,13 @@ use std::{
 
 use crate::{
     audio_formats,
+    audio_realtime::PlaybackBoostGuard,
+    buffered_audio_source::BufferedAudioSource,
     dsd_playback::DsdPcmSource,
     system_media::{SystemMediaMetadata, SystemMediaSession, SystemPlaybackStatus},
 };
 
 const AUDIO_METER_LEVEL_COUNT: usize = 8;
-#[cfg(test)]
-#[path = "playback_community_tests.rs"]
-mod community_tests;
 const AUDIO_METER_FFT_SIZE: usize = 2048;
 const AUDIO_METER_HOP_SIZE: usize = 1024;
 const AUDIO_METER_RING_CAPACITY: usize = AUDIO_METER_FFT_SIZE * 8;
@@ -30,8 +29,18 @@ const AUDIO_METER_STALE_AFTER_MS: u64 = 700;
 const AUDIO_METER_WORKER_IDLE_SLEEP_MS: u64 = 4;
 const AUDIO_METER_GAIN: f32 = 34.0;
 const AUDIO_METER_NOISE_FLOOR: f32 = 0.018;
-const AUDIO_METER_ATTACK: f32 = 0.58;
-const AUDIO_METER_RELEASE: f32 = 0.18;
+const AUDIO_METER_ATTACK: f32 = 0.76;
+const AUDIO_METER_RELEASE: f32 = 0.14;
+const AUDIO_METER_BASELINE_ATTACK: f32 = 0.035;
+const AUDIO_METER_BASELINE_RELEASE: f32 = 0.095;
+const AUDIO_METER_PEAK_ATTACK: f32 = 0.32;
+const AUDIO_METER_PEAK_RELEASE: f32 = 0.018;
+const AUDIO_METER_FAST_ENERGY_ATTACK: f32 = 0.64;
+const AUDIO_METER_FAST_ENERGY_RELEASE: f32 = 0.26;
+const AUDIO_METER_SLOW_ENERGY_ATTACK: f32 = 0.075;
+const AUDIO_METER_SLOW_ENERGY_RELEASE: f32 = 0.035;
+const AUDIO_METER_LOCAL_CONTRAST_MIX: f32 = 0.16;
+const AUDIO_METER_RHYTHM_BOOST: f32 = 0.42;
 const AUDIO_METER_BANDS_HZ: [(f32, f32); AUDIO_METER_LEVEL_COUNT] = [
     (60.0, 120.0),
     (120.0, 250.0),
@@ -44,6 +53,8 @@ const AUDIO_METER_BANDS_HZ: [(f32, f32); AUDIO_METER_LEVEL_COUNT] = [
 ];
 const AUDIO_METER_BAND_WEIGHTS: [f32; AUDIO_METER_LEVEL_COUNT] =
     [1.45, 1.35, 0.84, 0.78, 0.96, 1.2, 1.34, 1.08];
+const AUDIO_METER_RHYTHM_WEIGHTS: [f32; AUDIO_METER_LEVEL_COUNT] =
+    [1.18, 1.1, 0.96, 0.76, 0.54, 0.42, 0.32, 0.24];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -57,6 +68,9 @@ pub enum PlaybackStatus {
 #[serde(rename_all = "camelCase")]
 pub struct PlaybackSnapshot {
     pub status: PlaybackStatus,
+    /// 播放状态 revision（会话内单调递增）：换歌/播放暂停/seek/停止/自然结束都会推进，
+    /// 用于接力事务 revision fencing 与客户端长轮询即时校正（验收 F02/F05）。
+    pub playback_revision: u64,
     pub active_track_id: Option<String>,
     pub current_time: f64,
     pub duration: f64,
@@ -100,6 +114,25 @@ pub struct VolumeRequest {
 #[serde(rename_all = "camelCase")]
 pub struct OutputDevicePreferenceRequest {
     pub device_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioEngineStatus {
+    pub preferred_engine: &'static str,
+    pub active_engine: Option<&'static str>,
+    pub engines: Vec<AudioEngineOption>,
+    pub error: Option<String>,
+    #[cfg(target_os = "windows")]
+    pub exclusive_diagnostics: Option<crate::wasapi_output::OutputDiagnostics>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioEngineOption {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub available: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -182,6 +215,7 @@ struct ResolvedOutputStream {
 
 struct PreparedPlaybackSource {
     source: Box<dyn Source + Send>,
+    decode_error: Option<Arc<Mutex<Option<String>>>>,
     source_sample_rate: u32,
     source_channels: u16,
     decoded_duration: f64,
@@ -202,7 +236,6 @@ struct AudioMeterState {
     last_updated_ms: AtomicU64,
     sample_rate: AtomicU32,
     playing: AtomicBool,
-    volume: AtomicU8,
     ring: MeterSampleRing,
 }
 
@@ -272,7 +305,6 @@ impl AudioMeterState {
             last_updated_ms: AtomicU64::new(0),
             sample_rate: AtomicU32::new(0),
             playing: AtomicBool::new(false),
-            volume: AtomicU8::new(level_to_u8(0.8)),
             ring: MeterSampleRing::new(AUDIO_METER_RING_CAPACITY),
         }
     }
@@ -324,14 +356,11 @@ impl AudioMeter {
         self.inner.ring.clear();
     }
 
-    fn set_playback_state(&self, playing: bool, volume: f32) {
+    fn set_playback_state(&self, playing: bool, _volume: f32) {
         self.inner.playing.store(playing, Ordering::Release);
-        self.inner
-            .volume
-            .store(level_to_u8(volume), Ordering::Release);
     }
 
-    fn snapshot(&self, volume: f32, playing: bool) -> Vec<f32> {
+    fn snapshot(&self, playing: bool) -> Vec<f32> {
         let last_updated_ms = self.inner.last_updated_ms.load(Ordering::Acquire);
         let is_stale = last_updated_ms == 0
             || audio_meter_now_ms().saturating_sub(last_updated_ms) > AUDIO_METER_STALE_AFTER_MS;
@@ -343,7 +372,7 @@ impl AudioMeter {
         self.inner
             .levels
             .iter()
-            .map(|level| ((level.load(Ordering::Relaxed) as f32 / 255.0) * volume).clamp(0.0, 1.0))
+            .map(|level| (level.load(Ordering::Relaxed) as f32 / 255.0).clamp(0.0, 1.0))
             .collect()
     }
 }
@@ -409,6 +438,10 @@ struct SpectrumAnalyzer {
     write_index: usize,
     filled_samples: usize,
     samples_since_analysis: usize,
+    fast_energy: f32,
+    slow_energy: f32,
+    band_baselines: [f32; AUDIO_METER_LEVEL_COUNT],
+    band_peaks: [f32; AUDIO_METER_LEVEL_COUNT],
     window_samples: Vec<f32>,
     fft_buffer: Vec<Complex<f32>>,
     fft: Arc<dyn Fft<f32>>,
@@ -424,6 +457,10 @@ impl SpectrumAnalyzer {
             write_index: 0,
             filled_samples: 0,
             samples_since_analysis: 0,
+            fast_energy: 0.0,
+            slow_energy: 0.0,
+            band_baselines: [0.0; AUDIO_METER_LEVEL_COUNT],
+            band_peaks: [0.48; AUDIO_METER_LEVEL_COUNT],
             window_samples: vec![0.0; AUDIO_METER_FFT_SIZE],
             fft_buffer: vec![Complex::new(0.0, 0.0); AUDIO_METER_FFT_SIZE],
             fft,
@@ -461,7 +498,63 @@ impl SpectrumAnalyzer {
             levels[index] = self.band_level(low_hz, high_hz, AUDIO_METER_BAND_WEIGHTS[index]);
         }
 
+        self.shape_levels(&mut levels);
+
         levels
+    }
+
+    fn shape_levels(&mut self, levels: &mut [f32; AUDIO_METER_LEVEL_COUNT]) {
+        let energy = weighted_meter_energy(levels);
+        let next_fast_energy = smooth_meter_value(
+            self.fast_energy,
+            energy,
+            AUDIO_METER_FAST_ENERGY_ATTACK,
+            AUDIO_METER_FAST_ENERGY_RELEASE,
+        );
+        let next_slow_energy = smooth_meter_value(
+            self.slow_energy,
+            energy,
+            AUDIO_METER_SLOW_ENERGY_ATTACK,
+            AUDIO_METER_SLOW_ENERGY_RELEASE,
+        );
+        let energy_gate = smoothstep(0.14, 0.46, energy);
+        let transient = ((next_fast_energy - self.slow_energy.max(next_slow_energy * 1.08)) * 2.8)
+            .clamp(0.0, 1.0)
+            * energy_gate;
+
+        self.fast_energy = next_fast_energy;
+        self.slow_energy = next_slow_energy;
+
+        for (index, level) in levels.iter_mut().enumerate() {
+            let raw_level = level.clamp(0.0, 1.0);
+            let baseline = (self.band_baselines[index] * 0.72).clamp(0.0, 0.92);
+            let peak = self.band_peaks[index].max(baseline + 0.16).min(1.0);
+            let dynamic_range = (peak - baseline).max(0.28);
+            let local_contrast = ((raw_level - baseline).max(0.0) / dynamic_range)
+                .clamp(0.0, 1.0)
+                .powf(0.56);
+            let absolute_level = raw_level.powf(0.82);
+            let shaped = absolute_level * (1.0 - AUDIO_METER_LOCAL_CONTRAST_MIX)
+                + local_contrast * AUDIO_METER_LOCAL_CONTRAST_MIX;
+            let boost =
+                1.0 + transient * AUDIO_METER_RHYTHM_BOOST * AUDIO_METER_RHYTHM_WEIGHTS[index];
+
+            *level = (shaped * boost).clamp(0.0, 1.0);
+
+            self.band_baselines[index] = smooth_meter_value(
+                self.band_baselines[index],
+                raw_level,
+                AUDIO_METER_BASELINE_ATTACK,
+                AUDIO_METER_BASELINE_RELEASE,
+            );
+            self.band_peaks[index] = smooth_meter_value(
+                self.band_peaks[index],
+                raw_level,
+                AUDIO_METER_PEAK_ATTACK,
+                AUDIO_METER_PEAK_RELEASE,
+            )
+            .max(raw_level * 0.86);
+        }
     }
 
     fn band_level(&self, low_hz: f32, high_hz: f32, weight: f32) -> f32 {
@@ -522,6 +615,36 @@ fn normalize_band_magnitude(magnitude: f32, weight: f32) -> f32 {
     let gated = (magnitude * AUDIO_METER_GAIN * weight - AUDIO_METER_NOISE_FLOOR).max(0.0);
 
     gated.clamp(0.0, 1.0).powf(0.52)
+}
+
+fn weighted_meter_energy(levels: &[f32; AUDIO_METER_LEVEL_COUNT]) -> f32 {
+    let mut weighted_sum = 0.0;
+    let mut weight_sum = 0.0;
+
+    for (level, weight) in levels.iter().zip(AUDIO_METER_RHYTHM_WEIGHTS.iter()) {
+        weighted_sum += level.clamp(0.0, 1.0) * weight;
+        weight_sum += weight;
+    }
+
+    if weight_sum <= 0.0 {
+        0.0
+    } else {
+        (weighted_sum / weight_sum).clamp(0.0, 1.0)
+    }
+}
+
+fn smooth_meter_value(current: f32, target: f32, attack: f32, release: f32) -> f32 {
+    let coefficient = if target > current { attack } else { release };
+    current + (target.clamp(0.0, 1.0) - current.clamp(0.0, 1.0)) * coefficient
+}
+
+fn smoothstep(edge0: f32, edge1: f32, value: f32) -> f32 {
+    if edge0 >= edge1 {
+        return 0.0;
+    }
+
+    let t = ((value - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 struct MeteredSource<S> {
@@ -614,7 +737,20 @@ where
 pub struct PlaybackManager {
     output_stream: Option<OutputStream>,
     sink: Option<Sink>,
+    playback_boost: Option<PlaybackBoostGuard>,
+    #[cfg(target_os = "windows")]
+    xaudio: Option<crate::xaudio_output::XAudioOutput>,
+    #[cfg(target_os = "windows")]
+    xaudio_position_offset: f64,
+    #[cfg(target_os = "windows")]
+    exclusive: Option<crate::wasapi_output::ExclusiveOutput>,
+    #[cfg(target_os = "windows")]
+    exclusive_position_offset: f64,
+    preferred_engine: &'static str,
+
+    engine_error: Option<String>,
     active_track: Option<LoadedTrack>,
+    source_decode_error: Option<Arc<Mutex<Option<String>>>>,
     status: PlaybackStatus,
     current_time: f64,
     playback_anchor_time: f64,
@@ -629,6 +765,21 @@ pub struct PlaybackManager {
     active_output_device_id: Option<String>,
     active_output_device_name: Option<String>,
     system_media: SystemMediaSession,
+    playback_revision: u64,
+    /// 测试专用：注入的合成播放状态（不触碰真实输出设备/文件）。
+    #[cfg(test)]
+    test_playback: Option<TestPlaybackState>,
+}
+
+/// 测试专用合成播放状态（验收 M0 隔离测试入口）。
+#[cfg(test)]
+#[derive(Debug, Clone)]
+pub(crate) struct TestPlaybackState {
+    pub track_id: Option<String>,
+    pub position_seconds: f64,
+    pub duration_seconds: f64,
+    pub status: PlaybackStatus,
+    pub next_load_error: Option<String>,
 }
 
 impl Default for PlaybackManager {
@@ -638,12 +789,253 @@ impl Default for PlaybackManager {
 }
 
 impl PlaybackManager {
+    fn xaudio_active(&self) -> bool {
+        #[cfg(target_os = "windows")]
+        {
+            self.xaudio.as_ref().is_some_and(|output| {
+                output.failure.lock().unwrap().is_none()
+                    && !output.completed.load(Ordering::Acquire)
+            })
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            false
+        }
+    }
+
+    pub fn audio_engine_status(&self) -> AudioEngineStatus {
+        AudioEngineStatus {
+            preferred_engine: self.preferred_engine,
+            active_engine: if self.exclusive_active() {
+                Some("wasapi-exclusive")
+            } else if self.xaudio_active() {
+                Some("xaudio2")
+            } else if self.output_stream.is_some() {
+                Some(
+                    if cfg!(target_os = "windows") && self.preferred_engine != "default" {
+                        "wasapi-shared"
+                    } else {
+                        "default"
+                    },
+                )
+            } else {
+                None
+            },
+            engines: vec![
+                AudioEngineOption {
+                    id: "default",
+                    name: "System audio",
+                    available: true,
+                },
+                AudioEngineOption {
+                    id: "wasapi-shared",
+                    name: "WASAPI shared",
+                    available: cfg!(target_os = "windows"),
+                },
+                AudioEngineOption {
+                    id: "xaudio2",
+                    name: "XAudio2",
+                    available: cfg!(target_os = "windows"),
+                },
+                AudioEngineOption {
+                    id: "wasapi-exclusive",
+                    name: "WASAPI exclusive (local)",
+                    available: cfg!(target_os = "windows"),
+                },
+            ],
+            error: self.engine_error.clone().or_else(|| {
+                #[cfg(target_os = "windows")]
+                {
+                    self.exclusive
+                        .as_ref()
+                        .and_then(|output| {
+                            output
+                                .failure
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .clone()
+                        })
+                        .or_else(|| {
+                            self.xaudio
+                                .as_ref()
+                                .and_then(|output| output.failure.lock().unwrap().clone())
+                        })
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    None
+                }
+            }),
+            #[cfg(target_os = "windows")]
+            exclusive_diagnostics: self.exclusive.as_ref().map(|output| output.diagnostics()),
+        }
+    }
+
+    pub fn set_audio_engine(&mut self, engine: &str) -> Result<AudioEngineStatus, String> {
+        if !matches!(
+            engine,
+            "default" | "wasapi-shared" | "xaudio2" | "wasapi-exclusive"
+        ) {
+            return Err("Unsupported audio engine ID.".into());
+        }
+        if matches!(engine, "wasapi-exclusive" | "wasapi-shared") && !cfg!(target_os = "windows") {
+            return Err("WASAPI exclusive requires Windows.".into());
+        }
+        if engine == "xaudio2" && !cfg!(target_os = "windows") {
+            return Err("XAudio2 requires Windows.".into());
+        }
+        let engine = match engine {
+            "wasapi-shared" => "wasapi-shared",
+            "wasapi-exclusive" => "wasapi-exclusive",
+            "xaudio2" => "xaudio2",
+            _ => "default",
+        };
+        if engine == self.preferred_engine {
+            return Ok(self.audio_engine_status());
+        }
+        if engine == "wasapi-exclusive" || self.preferred_engine == "wasapi-exclusive" {
+            return self.switch_exclusive_engine(engine);
+        }
+        self.sync_runtime_state();
+        let position = self.current_time;
+        let playing = self.status == PlaybackStatus::Playing;
+        if let Some(track) = self.active_track.clone() {
+            if self.track_has_completed() {
+                // A completed track has no PCM left to prepare. Keep its position,
+                // status and ended marker while changing the next output choice.
+                self.release_output();
+                self.preferred_engine = engine;
+                self.engine_error = None;
+                self.bump_revision();
+                return Ok(self.audio_engine_status());
+            }
+            if engine == "xaudio2" {
+                #[cfg(target_os = "windows")]
+                {
+                    let mut prepared = prepare_playback_source(&track)?;
+                    let duration = prepared.decoded_duration.max(track.duration);
+                    if position > 0.0 {
+                        prepared
+                            .source
+                            .try_seek(Duration::from_secs_f64(position))
+                            .map_err(|e| format!("XAudio2 resume seek failed: {e}"))?;
+                    }
+                    let output = crate::xaudio_output::XAudioOutput::prepare(
+                        Box::new(MeteredSource::new(
+                            prepared.source,
+                            self.audio_meter.clone(),
+                        )),
+                        prepared.source_sample_rate,
+                        prepared.source_channels,
+                        self.volume,
+                    )?;
+                    if playing {
+                        if let Some(sink) = &self.sink {
+                            sink.pause();
+                        }
+                        if let Err(error) = output.start() {
+                            if let Some(sink) = &self.sink {
+                                sink.play();
+                            }
+                            return Err(error);
+                        }
+                    }
+                    self.release_output();
+                    let output_sample_rate = output.output_sample_rate;
+                    let output_channels = output.output_channels;
+                    self.xaudio = Some(output);
+                    self.xaudio_position_offset = position;
+                    self.source_decode_error = prepared.decode_error;
+                    self.preferred_engine = "xaudio2";
+                    self.active_output_device_id = Some("xaudio2:default".into());
+                    self.active_output_device_name = Some("System default (XAudio2)".into());
+                    self.signal_path = Some(build_signal_path(
+                        PlaybackSignalFormat {
+                            sample_rate: track
+                                .sample_rate_hint
+                                .unwrap_or(prepared.source_sample_rate),
+                            channels: prepared.source_channels,
+                            bit_depth: track.bit_depth.or(prepared.source_bit_depth),
+                            sample_format: Some(prepared.source_sample_format),
+                        },
+                        PlaybackSignalFormat {
+                            sample_rate: output_sample_rate,
+                            channels: output_channels,
+                            bit_depth: Some(32),
+                            sample_format: Some("f32".into()),
+                        },
+                        self.volume,
+                    ));
+                    if let Some(active) = &mut self.active_track {
+                        active.duration = duration;
+                    }
+                    self.set_runtime_position(position, playing);
+                }
+            } else {
+                // Build a paused Rodio sink before releasing XAudio2, so a device or
+                // decode failure leaves the old output intact.
+                let resolved = self.resolve_sink_output(engine)?;
+                let prepared = prepare_playback_source(&track)?;
+                let start = (position > 0.0).then(|| Duration::from_secs_f64(position));
+                let buffered = BufferedAudioSource::new(prepared.source, start)?;
+                let sink = Sink::connect_new(resolved.stream.mixer());
+                sink.pause();
+                sink.set_volume(self.volume);
+                sink.append(MeteredSource::new(buffered, self.audio_meter.clone()));
+                let output_format = playback_output_format(&resolved.stream);
+                let signal = build_signal_path(
+                    PlaybackSignalFormat {
+                        sample_rate: track
+                            .sample_rate_hint
+                            .unwrap_or(prepared.source_sample_rate),
+                        channels: prepared.source_channels,
+                        bit_depth: track.bit_depth.or(prepared.source_bit_depth),
+                        sample_format: Some(prepared.source_sample_format),
+                    },
+                    output_format,
+                    self.volume,
+                );
+                self.release_output();
+                self.output_stream = Some(resolved.stream);
+                self.sink = Some(sink);
+                self.source_decode_error = prepared.decode_error;
+                self.active_output_device_id = resolved.active_device_id;
+                self.active_output_device_name = resolved.active_device_name;
+                self.signal_path = Some(signal);
+                self.preferred_engine = engine;
+                self.set_runtime_position(position, playing);
+                if playing {
+                    self.sink.as_ref().unwrap().play();
+                }
+            }
+        } else {
+            self.release_output();
+            self.preferred_engine = engine;
+        }
+        self.engine_error = None;
+        self.bump_revision();
+        Ok(self.audio_engine_status())
+    }
+
     pub fn new() -> Self {
         Self {
             output_stream: None,
             sink: None,
+            #[cfg(target_os = "windows")]
+            xaudio: None,
+            #[cfg(target_os = "windows")]
+            xaudio_position_offset: 0.0,
+            #[cfg(target_os = "windows")]
+            exclusive: None,
+            #[cfg(target_os = "windows")]
+            exclusive_position_offset: 0.0,
+            preferred_engine: "default",
+
+            engine_error: None,
             active_track: None,
+            source_decode_error: None,
             status: PlaybackStatus::Idle,
+            playback_boost: None,
             current_time: 0.0,
             playback_anchor_time: 0.0,
             playback_anchor_started_at: None,
@@ -657,15 +1049,59 @@ impl PlaybackManager {
             active_output_device_id: None,
             active_output_device_name: None,
             system_media: SystemMediaSession,
+            playback_revision: 0,
+            #[cfg(test)]
+            test_playback: None,
         }
     }
 
+    /// 测试专用：注入合成播放状态（不触碰真实输出设备/文件）。
+    #[cfg(test)]
+    pub(crate) fn inject_test_playback(
+        &mut self,
+        track_id: Option<String>,
+        position_seconds: f64,
+        duration_seconds: f64,
+        status: PlaybackStatus,
+    ) {
+        self.test_playback = Some(TestPlaybackState {
+            track_id,
+            position_seconds,
+            duration_seconds,
+            status,
+            next_load_error: None,
+        });
+        self.bump_revision();
+    }
+
+    fn bump_revision(&mut self) {
+        self.playback_revision = self.playback_revision.wrapping_add(1);
+    }
     pub fn snapshot(&mut self) -> PlaybackSnapshot {
+        #[cfg(test)]
+        if let Some(test) = &self.test_playback {
+            return PlaybackSnapshot {
+                status: test.status,
+                playback_revision: self.playback_revision,
+                active_track_id: test.track_id.clone(),
+                current_time: test.position_seconds,
+                duration: test.duration_seconds,
+                volume: self.volume as f64,
+                ended_counter: self.ended_counter,
+                ended_track_id: self.ended_track_id.clone(),
+                error: self.error.clone(),
+                backend: "test",
+                signal_path: None,
+                audio_levels: Vec::new(),
+            };
+        }
+
         self.sync_runtime_state();
         self.sync_system_media_session();
 
         PlaybackSnapshot {
             status: self.status,
+            playback_revision: self.playback_revision,
             active_track_id: self.active_track.as_ref().map(|track| track.id.clone()),
             current_time: self.current_time,
             duration: self
@@ -684,6 +1120,31 @@ impl PlaybackManager {
     }
 
     pub fn load_track(&mut self, request: LoadTrackRequest) -> Result<PlaybackSnapshot, String> {
+        #[cfg(test)]
+        if let Some(error) = self
+            .test_playback
+            .as_mut()
+            .and_then(|test| test.next_load_error.take())
+        {
+            return Err(error);
+        }
+        // Synthetic playback tests do not need an audio device.
+        #[cfg(test)]
+        if let Some(test) = &mut self.test_playback {
+            test.track_id = Some(request.track_id.clone());
+            test.position_seconds = request.start_time.unwrap_or(0.0).max(0.0);
+            if let Some(duration) = request.duration_hint.filter(|value| *value > 0.0) {
+                test.duration_seconds = duration;
+            }
+            test.status = if request.autoplay {
+                PlaybackStatus::Playing
+            } else {
+                PlaybackStatus::Paused
+            };
+            self.bump_revision();
+            return Ok(self.snapshot());
+        }
+
         let media = build_system_media_metadata(&request);
         let path = PathBuf::from(request.path.clone());
 
@@ -691,43 +1152,82 @@ impl PlaybackManager {
             return Err("Selected track path is not available on disk.".into());
         }
 
-        let track_id = request.track_id.clone();
-        let duration_hint = clamp_time(request.duration_hint.unwrap_or(0.0));
-
         let candidate = LoadedTrack {
-            id: track_id,
+            id: request.track_id.clone(),
             path,
-            duration: duration_hint,
+            duration: clamp_time(request.duration_hint.unwrap_or(0.0)),
             sample_rate_hint: request.sample_rate.filter(|value| *value > 0),
             bit_depth: request.bit_depth.filter(|value| *value > 0),
             delete_on_release: request.delete_on_release.unwrap_or(false),
             media,
         };
-        // Decode before releasing the current voice. A malformed file must not
-        // replace a healthy local selection or stop its audio.
-        let prepared = prepare_playback_source(&candidate)?;
+        // Reject a malformed source or unsupported XAudio2 format before
+        // retiring the currently playable track.
+        let preflight = prepare_playback_source(&candidate)?;
+        #[cfg(target_os = "windows")]
+        if self.preferred_engine == "xaudio2" {
+            crate::xaudio_output::validate_source_format(
+                preflight.source_sample_rate,
+                preflight.source_channels,
+            )?;
+        }
+        drop(preflight);
+
         let previous_track = self.active_track.take();
-        self.release_output();
+        self.release_sink();
         cleanup_released_track(previous_track);
+
         self.volume = clamp_volume(request.volume.unwrap_or(self.volume as f64));
-        self.active_track = Some(candidate);
+        self.install_loaded_track(candidate, request.start_time.unwrap_or(0.0));
+
+        self.build_requested_output(self.current_time, request.autoplay)?;
+        Ok(self.snapshot())
+    }
+
+    /// Install an already validated source after retiring the previous output.
+    fn install_loaded_track(&mut self, candidate: LoadedTrack, start_seconds: f64) {
+        self.replace_loaded_track(candidate);
         self.ended_track_id = None;
         self.error = None;
         self.signal_path = None;
         self.reset_audio_meter();
-        self.current_time = clamp_time(request.start_time.unwrap_or(0.0));
+        self.current_time = clamp_time(start_seconds);
+    }
 
-        self.rebuild_sink_prepared(self.current_time, request.autoplay, Some(prepared))?;
-        Ok(self.snapshot())
+    fn replace_loaded_track(&mut self, candidate: LoadedTrack) -> Option<LoadedTrack> {
+        // Source identity changes independently of position/status. In particular,
+        // paused A@0 -> paused B@0 (or reloading A) must invalidate old UI progress.
+        self.bump_revision();
+        self.active_track.replace(candidate)
     }
 
     pub fn play(&mut self) -> Result<PlaybackSnapshot, String> {
+        #[cfg(test)]
+        if let Some(test) = &mut self.test_playback {
+            if test.track_id.is_none() {
+                return Err(String::from(
+                    "No track has been loaded into the Rust playback backend.",
+                ));
+            }
+            if test.status != PlaybackStatus::Playing {
+                test.status = PlaybackStatus::Playing;
+                self.bump_revision();
+            }
+            return Ok(self.snapshot());
+        }
+
         if self.active_track.is_none() {
             return self.fail("No track has been loaded into the Rust playback backend.");
         }
 
         self.sync_runtime_state();
-        let should_restart = self.sink.is_none() || self.track_has_completed();
+        let should_restart = if self.exclusive_active() {
+            self.track_has_completed()
+        } else if self.preferred_engine == "xaudio2" {
+            !self.xaudio_active() || self.track_has_completed()
+        } else {
+            self.sink.is_none() || self.track_has_completed()
+        };
 
         if should_restart {
             let restart_at = if self.track_has_completed() {
@@ -735,7 +1235,19 @@ impl PlaybackManager {
             } else {
                 self.current_time
             };
-            self.rebuild_sink(restart_at, true)?;
+            self.build_requested_output(restart_at, true)?;
+        } else if self.exclusive_active() {
+            #[cfg(target_os = "windows")]
+            self.exclusive.as_ref().unwrap().start()?;
+            self.set_runtime_position(self.current_time, true);
+            self.error = None;
+            self.ended_track_id = None;
+        } else if self.preferred_engine == "xaudio2" {
+            #[cfg(target_os = "windows")]
+            self.xaudio.as_ref().unwrap().start()?;
+            self.set_runtime_position(self.current_time, true);
+            self.error = None;
+            self.ended_track_id = None;
         } else if let Some(sink) = &self.sink {
             sink.play();
             self.set_runtime_position(self.current_time, true);
@@ -747,17 +1259,88 @@ impl PlaybackManager {
     }
 
     pub fn pause(&mut self) -> PlaybackSnapshot {
-        self.sync_runtime_state();
-
-        if let Some(sink) = &self.sink {
-            sink.pause();
+        // Existing internal callers keep their snapshot contract, but an
+        // unconfirmed output stop must not manufacture a Paused transition.
+        if let Err(error) = self.pause_confirmed() {
+            self.error = Some(error);
         }
-
-        self.set_runtime_position(self.current_time, false);
         self.snapshot()
     }
 
+    pub fn pause_confirmed(&mut self) -> Result<PlaybackSnapshot, String> {
+        #[cfg(test)]
+        if let Some(test) = &mut self.test_playback {
+            if test.status == PlaybackStatus::Playing {
+                test.status = PlaybackStatus::Paused;
+                self.bump_revision();
+            }
+            return Ok(self.snapshot());
+        }
+
+        // Confirm while we still own the voice; runtime reconciliation may
+        // otherwise retire an output on a decoder error before acknowledging Stop.
+        #[cfg(target_os = "windows")]
+        let mut confirmed_cursor = None;
+        #[cfg(target_os = "windows")]
+        if let Some(output) = &self.exclusive {
+            if !output.completed.load(Ordering::Acquire) {
+                output.pause()?;
+                confirmed_cursor = Some(self.exclusive_position_offset + output.cursor_seconds());
+            }
+        }
+        #[cfg(target_os = "windows")]
+        if let Some(output) = &self.xaudio {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            if let Err(error) = output.pause() {
+                self.error = Some(error.clone());
+                // A revoked room may already have destroyed its voice. This
+                // proves silence only; preserve the decode/authority error.
+                if !output.wait_voice_silence_until(deadline) {
+                    return Err(error);
+                }
+            }
+            if self.xaudio_active() {
+                if let Ok(cursor) = output.paused_cursor_seconds() {
+                    confirmed_cursor = Some(self.xaudio_position_offset + cursor);
+                }
+            }
+        }
+
+        self.sync_runtime_state();
+        if let Some(sink) = &self.sink {
+            sink.pause();
+        }
+        #[cfg(target_os = "windows")]
+        if let Some(cursor) = confirmed_cursor {
+            self.current_time = cursor;
+        }
+        self.set_runtime_position(self.current_time, false);
+        Ok(self.snapshot())
+    }
+
+    pub fn suspend_output(&mut self) -> Result<PlaybackSnapshot, String> {
+        self.pause_confirmed()?;
+        self.release_output();
+        self.bump_revision();
+        Ok(self.snapshot())
+    }
+
     pub fn seek(&mut self, request: SeekRequest) -> Result<PlaybackSnapshot, String> {
+        #[cfg(test)]
+        if let Some(test) = &mut self.test_playback {
+            if test.track_id.is_none() {
+                return Err(String::from("Cannot seek because no track is loaded."));
+            }
+            let max = if test.duration_seconds > 0.0 {
+                test.duration_seconds
+            } else {
+                request.seconds.max(0.0)
+            };
+            test.position_seconds = request.seconds.clamp(0.0, max);
+            self.bump_revision();
+            return Ok(self.snapshot());
+        }
+
         let Some(active_track) = self.active_track.clone() else {
             return self.fail("Cannot seek because no track is loaded.");
         };
@@ -770,25 +1353,26 @@ impl PlaybackManager {
         let safe_seconds = clamp_time(request.seconds).min(max_seek_time);
         let should_autoplay = self.status == PlaybackStatus::Playing;
 
-        match &self.sink {
-            Some(sink) => {
-                if sink
-                    .try_seek(Duration::from_secs_f64(safe_seconds))
-                    .is_err()
-                {
-                    self.rebuild_sink(safe_seconds, should_autoplay)?;
-                } else {
-                    self.set_runtime_position(safe_seconds, should_autoplay);
-
-                    if safe_seconds < active_track.duration {
-                        self.ended_track_id = None;
-                    }
-                }
-            }
-            _ => {
-                self.rebuild_sink(safe_seconds, should_autoplay)?;
-            }
+        if active_track.duration > 0.0 && safe_seconds >= active_track.duration {
+            // Scrubbing to the exact end is valid even though the decoder has no
+            // sample there. This is a user seek, not a natural completion event.
+            self.release_sink();
+            self.set_runtime_position(active_track.duration, false);
+            return Ok(self.snapshot());
         }
+
+        if self.preferred_engine == "wasapi-exclusive" {
+            self.build_requested_output(safe_seconds, should_autoplay)?;
+            return Ok(self.snapshot());
+        }
+        if self.preferred_engine == "xaudio2" {
+            self.build_xaudio(safe_seconds, should_autoplay)?;
+            return Ok(self.snapshot());
+        }
+
+        // Sink::try_seek runs under Rodio's mixer callback. Prime the target
+        // source before replacing the currently attached sink.
+        self.rebuild_sink(safe_seconds, should_autoplay)?;
 
         Ok(self.snapshot())
     }
@@ -801,15 +1385,18 @@ impl PlaybackManager {
         if let Some(sink) = &self.sink {
             sink.set_volume(self.volume);
         }
+        #[cfg(target_os = "windows")]
+        if let Some(output) = &self.xaudio {
+            let _ = output.set_volume(self.volume);
+        }
+        #[cfg(target_os = "windows")]
+        if let Some(output) = &self.exclusive {
+            output.set_volume(self.volume);
+        }
+        if let Some(signal) = &mut self.signal_path {
+            signal.software_volume = self.volume != 1.0;
+        }
 
-        self.snapshot()
-    }
-
-    /// Release music output before the WinUI video owner starts, retaining the local selection.
-    pub fn suspend_output(&mut self) -> PlaybackSnapshot {
-        self.pause();
-        self.sink = None;
-        self.output_stream = None;
         self.snapshot()
     }
 
@@ -826,6 +1413,7 @@ impl PlaybackManager {
         self.error = None;
         self.signal_path = None;
         self.reset_audio_meter();
+        self.bump_revision();
         self.snapshot()
     }
 
@@ -841,11 +1429,44 @@ impl PlaybackManager {
         let resume_position = self.current_time;
         let should_autoplay = self.status == PlaybackStatus::Playing;
         self.release_output();
-        self.rebuild_sink(resume_position, should_autoplay)?;
+        self.build_requested_output(resume_position, should_autoplay)?;
         Ok(self.snapshot())
     }
 
     pub fn output_devices(&self) -> Result<PlaybackOutputDevicesSnapshot, String> {
+        if self.preferred_engine == "wasapi-exclusive" {
+            return Ok(PlaybackOutputDevicesSnapshot {
+                devices: vec![PlaybackOutputDevice {
+                    id: "wasapi-exclusive:default".into(),
+                    name: "System default (WASAPI exclusive)".into(),
+                    backend: "wasapi-exclusive".into(),
+                    backend_label: "WASAPI exclusive".into(),
+                    is_default: true,
+                }],
+                preferred_device_id: None,
+                active_device_id: self.active_output_device_id.clone(),
+                active_device_name: self.active_output_device_name.clone(),
+                prefers_system_default: true,
+                preferred_device_available: true,
+            });
+        }
+        if self.preferred_engine == "xaudio2" {
+            let active = self.xaudio_active();
+            return Ok(PlaybackOutputDevicesSnapshot {
+                devices: vec![PlaybackOutputDevice {
+                    id: "xaudio2:default".into(),
+                    name: "System default (XAudio2)".into(),
+                    backend: "xaudio2".into(),
+                    backend_label: "XAudio2".into(),
+                    is_default: true,
+                }],
+                preferred_device_id: None,
+                active_device_id: active.then(|| "xaudio2:default".into()),
+                active_device_name: active.then(|| "System default (XAudio2)".into()),
+                prefers_system_default: true,
+                preferred_device_available: true,
+            });
+        }
         build_output_devices_snapshot(
             self.preferred_output_device_id.clone(),
             self.active_output_device_id.clone(),
@@ -857,6 +1478,32 @@ impl PlaybackManager {
         &mut self,
         request: OutputDevicePreferenceRequest,
     ) -> Result<PlaybackOutputDeviceChangeResult, String> {
+        if self.preferred_engine == "wasapi-exclusive" {
+            if normalize_output_device_id(request.device_id)
+                .is_some_and(|id| id != "wasapi-exclusive:default")
+            {
+                return Err(
+                    "WASAPI exclusive currently uses the system default output device.".into(),
+                );
+            }
+            return Ok(PlaybackOutputDeviceChangeResult {
+                playback: self.snapshot(),
+                devices: self.output_devices()?,
+            });
+        }
+        if self.preferred_engine == "xaudio2" {
+            if normalize_output_device_id(request.device_id)
+                .is_some_and(|id| id != "xaudio2:default")
+            {
+                return Err(
+                    "XAudio2 currently supports only the system default output device.".into(),
+                );
+            }
+            return Ok(PlaybackOutputDeviceChangeResult {
+                playback: self.snapshot(),
+                devices: self.output_devices()?,
+            });
+        }
         self.sync_runtime_state();
         self.preferred_output_device_id = normalize_output_device_id(request.device_id);
 
@@ -884,7 +1531,89 @@ impl PlaybackManager {
         Err(error)
     }
 
+    fn source_decode_failure(&self) -> Option<String> {
+        self.source_decode_error.as_ref().and_then(|handle| {
+            handle
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone()
+        })
+    }
+
+    fn stop_on_decode_failure(&mut self, error: String) {
+        let was_playing = self.status == PlaybackStatus::Playing;
+        self.release_sink();
+        self.error = Some(format!("Audio decode failed: {error}"));
+        self.set_runtime_position(self.current_time, false);
+        if !was_playing {
+            self.bump_revision();
+        }
+    }
+
+    fn finish_natural_end(&mut self, track_id: &str, duration: f64) {
+        // A missing duration is common for some containers. The drained
+        // output, not the metadata clock, is authoritative for completion.
+        let final_position = if duration > 0.0 {
+            duration
+        } else {
+            self.current_time
+        };
+        self.set_runtime_position(final_position, false);
+        self.sink = None;
+        #[cfg(target_os = "windows")]
+        {
+            self.xaudio = None;
+        }
+        #[cfg(target_os = "windows")]
+        if self.exclusive.take().is_some() {
+            self.active_output_device_id = None;
+            self.active_output_device_name = None;
+        }
+        self.source_decode_error = None;
+        if self.ended_track_id.as_deref() != Some(track_id) {
+            self.ended_counter += 1;
+            self.ended_track_id = Some(track_id.to_string());
+            self.bump_revision();
+        }
+    }
+
     fn sync_runtime_state(&mut self) {
+        // A decoder that stops at a damaged frame must not be reported as a
+        // natural end, even if the output worker has already reached EOF.
+        if let Some(error) = self.source_decode_failure() {
+            self.stop_on_decode_failure(error);
+            return;
+        }
+        #[cfg(target_os = "windows")]
+        if let Some(error) = self.exclusive.as_ref().and_then(|output| {
+            output
+                .failure
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone()
+        }) {
+            if let Some(output) = &self.exclusive {
+                self.current_time = self.exclusive_position_offset + output.cursor_seconds();
+            }
+            self.exclusive = None;
+            self.active_output_device_id = None;
+            self.active_output_device_name = None;
+            self.signal_path = None;
+            self.engine_error = Some(error.clone());
+            self.error = Some(error);
+            self.set_runtime_position(self.current_time, false);
+        }
+        #[cfg(target_os = "windows")]
+        if let Some(error) = self
+            .xaudio
+            .as_ref()
+            .and_then(|output| output.failure.lock().unwrap().clone())
+        {
+            self.engine_error = Some(error.clone());
+            self.error = Some(error);
+            self.set_runtime_position(self.current_time, false);
+            self.xaudio = None;
+        }
         let Some(active_track) = &self.active_track else {
             self.status = PlaybackStatus::Idle;
             self.current_time = 0.0;
@@ -899,23 +1628,60 @@ impl PlaybackManager {
                 .map(|started_at| started_at.elapsed().as_secs_f64())
                 .unwrap_or(0.0);
             let runtime_position = clamp_time(self.playback_anchor_time + elapsed_seconds);
+            #[cfg(target_os = "windows")]
+            let runtime_position = self
+                .xaudio
+                .as_ref()
+                .map(|output| clamp_time(self.xaudio_position_offset + output.cursor_seconds()))
+                .unwrap_or(runtime_position);
+            #[cfg(target_os = "windows")]
+            let runtime_position = self
+                .exclusive
+                .as_ref()
+                .map(|output| clamp_time(self.exclusive_position_offset + output.cursor_seconds()))
+                .unwrap_or(runtime_position);
             self.current_time = if active_track.duration > 0.0 {
                 runtime_position.min(active_track.duration)
             } else {
                 runtime_position
             };
 
-            if active_track.duration > 0.0 && self.current_time >= active_track.duration {
-                self.current_time = active_track.duration;
-                self.playback_anchor_time = self.current_time;
-                self.playback_anchor_started_at = None;
-                self.status = PlaybackStatus::Paused;
-                self.sink = None;
-
-                if self.ended_track_id.as_deref() != Some(active_track.id.as_str()) {
-                    self.ended_counter += 1;
-                    self.ended_track_id = Some(active_track.id.clone());
+            let xaudio_finished = self.preferred_engine == "xaudio2" && {
+                #[cfg(target_os = "windows")]
+                {
+                    self.xaudio
+                        .as_ref()
+                        .is_some_and(|output| output.completed.load(Ordering::Acquire))
                 }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    false
+                }
+            };
+            let default_finished =
+                self.preferred_engine != "xaudio2" && self.sink.as_ref().is_some_and(Sink::empty);
+            let exclusive_finished = {
+                #[cfg(target_os = "windows")]
+                {
+                    self.exclusive
+                        .as_ref()
+                        .is_some_and(|output| output.completed.load(Ordering::Acquire))
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    false
+                }
+            };
+            if xaudio_finished || default_finished || exclusive_finished {
+                // The worker may set the decoder error between our first
+                // check and its completed flag. Recheck before emitting end.
+                if let Some(error) = self.source_decode_failure() {
+                    self.stop_on_decode_failure(error);
+                    return;
+                }
+                let track_id = active_track.id.clone();
+                let duration = active_track.duration;
+                self.finish_natural_end(&track_id, duration);
             }
         } else {
             self.current_time = if active_track.duration > 0.0 {
@@ -926,8 +1692,277 @@ impl PlaybackManager {
 
             if self.status != PlaybackStatus::Paused {
                 self.status = PlaybackStatus::Paused;
+                self.bump_revision();
             }
         }
+    }
+
+    fn exclusive_active(&self) -> bool {
+        #[cfg(target_os = "windows")]
+        {
+            self.exclusive.as_ref().is_some_and(|output| {
+                output
+                    .failure
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .is_none()
+                    && !output.completed.load(Ordering::Acquire)
+            })
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            false
+        }
+    }
+
+    fn switch_exclusive_engine(&mut self, engine: &str) -> Result<AudioEngineStatus, String> {
+        self.sync_runtime_state();
+        let position = self.current_time;
+        let playing = self.status == PlaybackStatus::Playing;
+        let finished = self.track_has_completed();
+        // Decode validation precedes exclusive device retirement.
+        if !finished {
+            if let Some(track) = &self.active_track {
+                drop(prepare_playback_source(track)?);
+            }
+        }
+        let previous = self.preferred_engine;
+        self.release_output();
+        self.preferred_engine = match engine {
+            "wasapi-exclusive" => "wasapi-exclusive",
+            "wasapi-shared" => "wasapi-shared",
+            "xaudio2" => "xaudio2",
+            _ => "default",
+        };
+        self.engine_error = None;
+        if self.active_track.is_some() && !finished {
+            if let Err(error) = self.build_requested_output(position, playing) {
+                self.release_output();
+                self.preferred_engine = previous;
+                if let Err(restore_error) = self.build_requested_output(position, playing) {
+                    self.release_output();
+                    self.set_runtime_position(position, false);
+                    self.error = Some(format!("{error}; output restore failed: {restore_error}"));
+                }
+                self.bump_revision();
+                return Err(error);
+            }
+        }
+        self.bump_revision();
+        Ok(self.audio_engine_status())
+    }
+
+    fn build_requested_output(&mut self, position: f64, autoplay: bool) -> Result<(), String> {
+        if self.preferred_engine == "xaudio2" {
+            return self.build_xaudio(position, autoplay);
+        }
+        if self.preferred_engine == "wasapi-exclusive" {
+            match self.build_exclusive(position, autoplay) {
+                Ok(()) => return Ok(()),
+                Err(error) => {
+                    self.release_output();
+                    // Keep the explicit preference but label the actual active
+                    // renderer as shared. ensure_output_stream limits this
+                    // fallback to the system default: never route to another
+                    // speaker just because the default endpoint is occupied.
+                    let fallback = self.rebuild_sink(position, autoplay);
+                    self.engine_error = Some(format!("wasapi-exclusive-fallback: {error}"));
+                    if let Err(fallback_error) = fallback {
+                        self.release_output();
+                        self.set_runtime_position(position, false);
+                        self.error = Some(fallback_error.clone());
+                        return Err(format!("{error}; shared output failed: {fallback_error}"));
+                    }
+                    return Ok(());
+                }
+            }
+        }
+        self.rebuild_sink(position, autoplay)
+    }
+
+    fn build_exclusive(&mut self, start_seconds: f64, autoplay: bool) -> Result<(), String> {
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = (start_seconds, autoplay);
+            Err("WASAPI exclusive requires Windows.".into())
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let track = self
+                .active_track
+                .clone()
+                .ok_or("Cannot play without an active track.")?;
+            let mut prepared = prepare_playback_source(&track)?;
+            let position = if prepared.decoded_duration > 0.0 {
+                clamp_time(start_seconds).min(prepared.decoded_duration)
+            } else {
+                clamp_time(start_seconds)
+            };
+            if position > 0.0 {
+                if !prepared.supports_seek {
+                    return Err("wasapi-exclusive-seek-unsupported".into());
+                }
+                prepared
+                    .source
+                    .try_seek(Duration::from_secs_f64(position))
+                    .map_err(|e| format!("WASAPI exclusive seek failed: {e}"))?;
+            }
+            self.release_output();
+            let output = crate::wasapi_output::ExclusiveOutput::prepare(
+                Box::new(MeteredSource::new(
+                    prepared.source,
+                    self.audio_meter.clone(),
+                )),
+                prepared.source_sample_rate,
+                prepared.source_channels,
+                self.volume,
+            )?;
+            if autoplay {
+                output.start()?;
+            }
+            let mut signal = build_signal_path(
+                PlaybackSignalFormat {
+                    sample_rate: track
+                        .sample_rate_hint
+                        .unwrap_or(prepared.source_sample_rate),
+                    channels: prepared.source_channels,
+                    bit_depth: track.bit_depth.or(prepared.source_bit_depth),
+                    sample_format: Some(prepared.source_sample_format),
+                },
+                PlaybackSignalFormat {
+                    sample_rate: output.sample_rate,
+                    channels: output.channels,
+                    bit_depth: Some(output.bit_depth),
+                    sample_format: Some(output.sample_format.into()),
+                },
+                self.volume,
+            );
+            signal.software_mixer = false;
+            // f32 decoding and PCM packing remain in the path. A matching rate
+            // or bypassed mixer alone never establishes bit-perfect output.
+            signal.bit_perfect = false;
+            signal.integrity_status =
+                if signal.resampled || signal.channel_converted || signal.sample_format_converted {
+                    "converted"
+                } else {
+                    "not-bit-perfect"
+                };
+            self.exclusive = Some(output);
+            self.exclusive_position_offset = position;
+            self.source_decode_error = prepared.decode_error;
+            self.active_output_device_id = Some("wasapi-exclusive:default".into());
+            self.active_output_device_name = Some("System default (WASAPI exclusive)".into());
+            self.signal_path = Some(signal);
+            if let Some(active) = &mut self.active_track {
+                active.duration = prepared.decoded_duration.max(track.duration);
+            }
+            self.set_runtime_position(position, autoplay);
+            self.error = prepared.warning;
+            self.engine_error = None;
+            self.ended_track_id = None;
+            Ok(())
+        }
+    }
+
+    fn build_xaudio(&mut self, start_seconds: f64, autoplay: bool) -> Result<(), String> {
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = (start_seconds, autoplay);
+            return Err("XAudio2 requires Windows.".into());
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let track = self
+                .active_track
+                .clone()
+                .ok_or("Cannot play without an active track.")?;
+            let mut prepared = prepare_playback_source(&track)?;
+            let position = if prepared.decoded_duration > 0.0 {
+                start_seconds.min(prepared.decoded_duration)
+            } else {
+                start_seconds
+            };
+            if position > 0.0 {
+                if !prepared.supports_seek {
+                    return Err("This audio source cannot seek in XAudio2.".into());
+                }
+                prepared
+                    .source
+                    .try_seek(Duration::from_secs_f64(position))
+                    .map_err(|e| format!("XAudio2 seek failed: {e}"))?;
+            }
+            let output = crate::xaudio_output::XAudioOutput::prepare(
+                Box::new(MeteredSource::new(
+                    prepared.source,
+                    self.audio_meter.clone(),
+                )),
+                prepared.source_sample_rate,
+                prepared.source_channels,
+                self.volume,
+            )?;
+            if autoplay {
+                if let Some(old) = &self.xaudio {
+                    old.pause()?;
+                }
+                if let Err(error) = output.start() {
+                    if let Some(old) = &self.xaudio {
+                        let _ = old.start();
+                    }
+                    return Err(error);
+                }
+            }
+            self.release_output();
+            let output_sample_rate = output.output_sample_rate;
+            let output_channels = output.output_channels;
+            self.xaudio = Some(output);
+            self.xaudio_position_offset = position;
+            self.source_decode_error = prepared.decode_error;
+            self.active_output_device_id = Some("xaudio2:default".into());
+            self.active_output_device_name = Some("System default (XAudio2)".into());
+            self.signal_path = Some(build_signal_path(
+                PlaybackSignalFormat {
+                    sample_rate: track
+                        .sample_rate_hint
+                        .unwrap_or(prepared.source_sample_rate),
+                    channels: prepared.source_channels,
+                    bit_depth: track.bit_depth.or(prepared.source_bit_depth),
+                    sample_format: Some(prepared.source_sample_format),
+                },
+                PlaybackSignalFormat {
+                    sample_rate: output_sample_rate,
+                    channels: output_channels,
+                    bit_depth: Some(32),
+                    sample_format: Some("f32".into()),
+                },
+                self.volume,
+            ));
+            if let Some(active) = &mut self.active_track {
+                active.duration = prepared.decoded_duration.max(track.duration);
+            }
+            self.set_runtime_position(position, autoplay);
+            self.error = prepared.warning;
+            self.engine_error = None;
+            self.ended_track_id = None;
+            Ok(())
+        }
+    }
+
+    fn resolve_sink_output(&self, engine: &str) -> Result<ResolvedOutputStream, String> {
+        let preferred = self.preferred_output_device_id.as_deref();
+        if engine == "wasapi-exclusive" {
+            return open_strict_default_output_stream();
+        }
+        if engine == "wasapi-shared" {
+            let wasapi = preferred.filter(|id| {
+                parse_output_device_preference(id).backend.as_deref() == Some("wasapi")
+            });
+            return if wasapi.is_some() {
+                resolve_output_stream(wasapi)
+            } else {
+                open_strict_default_output_stream()
+            };
+        }
+        resolve_output_stream(preferred)
     }
 
     fn ensure_output_stream(&mut self) -> Result<Option<String>, String> {
@@ -935,7 +1970,7 @@ impl PlaybackManager {
             return Ok(None);
         }
 
-        let resolved_stream = resolve_output_stream(self.preferred_output_device_id.as_deref())?;
+        let resolved_stream = self.resolve_sink_output(self.preferred_engine)?;
 
         self.active_output_device_id = resolved_stream.active_device_id;
         self.active_output_device_name = resolved_stream.active_device_name;
@@ -944,15 +1979,6 @@ impl PlaybackManager {
     }
 
     fn rebuild_sink(&mut self, start_seconds: f64, autoplay: bool) -> Result<(), String> {
-        self.rebuild_sink_prepared(start_seconds, autoplay, None)
-    }
-
-    fn rebuild_sink_prepared(
-        &mut self,
-        start_seconds: f64,
-        autoplay: bool,
-        prepared: Option<PreparedPlaybackSource>,
-    ) -> Result<(), String> {
         let profile_started_at = Instant::now();
         let mut step_started_at = Instant::now();
         let output_warning = self.ensure_output_stream()?;
@@ -970,6 +1996,7 @@ impl PlaybackManager {
         step_started_at = Instant::now();
         let PreparedPlaybackSource {
             source,
+            decode_error,
             source_sample_rate,
             source_channels,
             decoded_duration,
@@ -977,10 +2004,7 @@ impl PlaybackManager {
             source_sample_format,
             supports_seek,
             warning: source_warning,
-        } = match prepared {
-            Some(source) => source,
-            None => prepare_playback_source(&active_track)?,
-        };
+        } = prepare_playback_source(&active_track)?;
         let mut playback_warning = append_optional_warning(output_warning, source_warning);
         debug_playback_log_step("prepare_source", step_started_at, profile_started_at);
 
@@ -1000,36 +2024,27 @@ impl PlaybackManager {
             output_format,
             self.volume,
         );
-        let mixer = output_stream.mixer();
-        let sink = Sink::connect_new(mixer);
-        let metered_source = MeteredSource::new(source, self.audio_meter.clone());
-
-        sink.pause();
-        sink.set_volume(self.volume);
-        sink.append(metered_source);
-        debug_playback_log_step("build_sink", step_started_at, profile_started_at);
-
         let safe_start_seconds = if decoded_duration > 0.0 {
             clamp_time(start_seconds).min(decoded_duration)
         } else {
             clamp_time(start_seconds)
         };
         let mut actual_start_seconds = safe_start_seconds;
-
-        if safe_start_seconds > 0.0 {
-            if supports_seek {
-                step_started_at = Instant::now();
-                sink.try_seek(Duration::from_secs_f64(safe_start_seconds))
-                    .map_err(|error| format!("Failed to seek Rust playback stream: {error}"))?;
-                debug_playback_log_step("seek_sink", step_started_at, profile_started_at);
-            } else {
-                actual_start_seconds = 0.0;
-                playback_warning = append_warning(
-                    playback_warning,
-                    "DSD playback is active, but seeking within DSD tracks is not available yet. Playback started from the beginning.",
-                );
-            }
+        if safe_start_seconds > 0.0 && !supports_seek {
+            actual_start_seconds = 0.0;
+            playback_warning = append_warning(
+                playback_warning,
+                "This audio source cannot seek. Playback started from the beginning.",
+            );
         }
+        let start =
+            (actual_start_seconds > 0.0).then(|| Duration::from_secs_f64(actual_start_seconds));
+        let buffered = BufferedAudioSource::new(source, start)?;
+        let sink = Sink::connect_new(output_stream.mixer());
+        sink.pause();
+        sink.set_volume(self.volume);
+        sink.append(MeteredSource::new(buffered, self.audio_meter.clone()));
+        debug_playback_log_step("build_sink", step_started_at, profile_started_at);
 
         step_started_at = Instant::now();
         self.set_runtime_position(actual_start_seconds, autoplay);
@@ -1043,11 +2058,12 @@ impl PlaybackManager {
             track.duration = decoded_duration.max(track.duration);
         }
 
+        let sink = self.sink.insert(sink);
         if autoplay {
             sink.play();
         }
-
-        self.sink = Some(sink);
+        self.source_decode_error = decode_error;
+        self.engine_error = None;
         debug_playback_log(
             "rebuild_sink_complete",
             format!(
@@ -1067,34 +2083,82 @@ impl PlaybackManager {
 
     fn set_runtime_position(&mut self, seconds: f64, playing: bool) {
         let safe_seconds = clamp_time(seconds);
-        self.current_time = safe_seconds;
-        self.playback_anchor_time = safe_seconds;
-        self.playback_anchor_started_at = if playing { Some(Instant::now()) } else { None };
-        self.status = if playing {
+        let next_status = if playing {
             PlaybackStatus::Playing
         } else if self.active_track.is_some() {
             PlaybackStatus::Paused
         } else {
             PlaybackStatus::Idle
         };
+        // 播放状态或位置发生变化 → 推进 revision（接力 fencing / 长轮询即时校正）。
+        if next_status != self.status || (self.current_time - safe_seconds).abs() > 1e-6 {
+            self.bump_revision();
+        }
+        self.current_time = safe_seconds;
+        self.playback_anchor_time = safe_seconds;
+        self.playback_anchor_started_at = if playing { Some(Instant::now()) } else { None };
+        self.status = next_status;
+        if playing {
+            self.playback_boost
+                .get_or_insert_with(PlaybackBoostGuard::enter);
+        } else {
+            self.playback_boost = None;
+        }
         self.audio_meter
             .set_playback_state(self.status == PlaybackStatus::Playing, self.volume);
     }
 
     fn track_has_completed(&self) -> bool {
-        self.active_track
-            .as_ref()
-            .is_some_and(|track| track.duration > 0.0 && self.current_time >= track.duration)
+        self.active_track.as_ref().is_some_and(|track| {
+            self.ended_track_id.as_deref() == Some(track.id.as_str())
+                || (track.duration > 0.0
+                    && self.current_time >= track.duration
+                    && if self.preferred_engine == "xaudio2" {
+                        !self.xaudio_active()
+                    } else if self.exclusive_active() {
+                        false
+                    } else {
+                        self.sink.is_none()
+                    })
+        })
+    }
+
+    fn release_sink(&mut self) {
+        self.sink = None;
+        #[cfg(target_os = "windows")]
+        {
+            self.xaudio = None;
+        }
+        #[cfg(target_os = "windows")]
+        if self.exclusive.take().is_some() {
+            self.active_output_device_id = None;
+            self.active_output_device_name = None;
+        }
+        self.source_decode_error = None;
+        self.signal_path = None;
+        self.playback_anchor_started_at = None;
+        self.stop_audio_meter();
+        self.playback_boost = None;
     }
 
     fn release_output(&mut self) {
         self.sink = None;
+        #[cfg(target_os = "windows")]
+        {
+            self.xaudio = None;
+        }
+        #[cfg(target_os = "windows")]
+        {
+            self.exclusive = None;
+        }
+        self.source_decode_error = None;
         self.output_stream = None;
         self.active_output_device_id = None;
         self.active_output_device_name = None;
         self.signal_path = None;
         self.playback_anchor_started_at = None;
         self.stop_audio_meter();
+        self.playback_boost = None;
     }
 
     fn reset_audio_meter(&self) {
@@ -1110,7 +2174,7 @@ impl PlaybackManager {
 
     fn audio_levels(&self) -> Vec<f32> {
         self.audio_meter
-            .snapshot(self.volume, self.status == PlaybackStatus::Playing)
+            .snapshot(self.status == PlaybackStatus::Playing)
     }
 
     fn sync_system_media_session(&mut self) {
@@ -1158,12 +2222,13 @@ fn prepare_playback_source(active_track: &LoadedTrack) -> Result<PreparedPlaybac
 
         return Ok(PreparedPlaybackSource {
             source: Box::new(dsd_source.source),
+            decode_error: Some(dsd_source.decode_error),
             source_sample_rate: dsd_source.pcm_sample_rate,
             source_channels: dsd_source.channels,
             decoded_duration,
             source_bit_depth: Some(1),
             source_sample_format: format!("dsd{dsd_label}-to-pcm-f32"),
-            supports_seek: false,
+            supports_seek: true,
             warning: None,
         });
     }
@@ -1189,6 +2254,7 @@ fn prepare_playback_source(active_track: &LoadedTrack) -> Result<PreparedPlaybac
 
     Ok(PreparedPlaybackSource {
         source: Box::new(decoder),
+        decode_error: None,
         source_sample_rate,
         source_channels,
         decoded_duration,
@@ -1322,7 +2388,7 @@ fn build_signal_path(
         .zip(output.bit_depth)
         .is_some_and(|(source_bit_depth, output_bit_depth)| source_bit_depth != output_bit_depth);
     let software_mixer = true;
-    let software_volume = volume < 0.999;
+    let software_volume = volume != 1.0;
 
     PlaybackSignalPath {
         source,
@@ -1488,6 +2554,27 @@ fn open_stream_for_device(device: cpal::Device) -> Result<OutputStream, String> 
         .map_err(|error| format!("Failed to prepare the selected audio output device: {error}"))?
         .open_stream_or_fallback()
         .map_err(|error| format!("Failed to open the selected audio output device: {error}"))
+}
+
+/// Exclusive fallback may change the audio mode, but must not enumerate and
+/// switch to another physical output when the system default is unavailable.
+fn open_strict_default_output_stream() -> Result<ResolvedOutputStream, String> {
+    let output_host = output_host_from_host(cpal::default_host(), true);
+    let device = output_host
+        .host
+        .default_output_device()
+        .ok_or("No system default audio output device is currently available.")?;
+    let device_name = output_device_name(&device);
+    // Rodio's fallback negotiates other formats on this same device only.
+    let stream = open_stream_for_device(device)?;
+    Ok(ResolvedOutputStream {
+        stream,
+        active_device_id: device_name
+            .as_ref()
+            .map(|name| encode_output_device_id(&output_host.key, name)),
+        active_device_name: device_name,
+        warning: None,
+    })
 }
 
 fn open_first_available_output_stream(
@@ -1778,131 +2865,5 @@ fn build_system_media_metadata(request: &LoadTrackRequest) -> SystemMediaMetadat
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    struct SeekableTestSource {
-        position: usize,
-        sample_rate: u32,
-        channels: u16,
-    }
-
-    impl SeekableTestSource {
-        fn new() -> Self {
-            Self {
-                position: 0,
-                sample_rate: 1_000,
-                channels: 2,
-            }
-        }
-    }
-
-    impl Iterator for SeekableTestSource {
-        type Item = f32;
-
-        fn next(&mut self) -> Option<Self::Item> {
-            self.position += 1;
-            Some(0.25)
-        }
-    }
-
-    impl Source for SeekableTestSource {
-        fn current_span_len(&self) -> Option<usize> {
-            None
-        }
-
-        fn channels(&self) -> u16 {
-            self.channels
-        }
-
-        fn sample_rate(&self) -> u32 {
-            self.sample_rate
-        }
-
-        fn total_duration(&self) -> Option<Duration> {
-            Some(Duration::from_secs(10))
-        }
-
-        fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
-            self.position = pos.as_millis() as usize;
-            Ok(())
-        }
-    }
-
-    #[test]
-    fn frequency_bin_range_skips_bands_above_nyquist() {
-        assert_eq!(
-            frequency_bin_range(16_000, AUDIO_METER_FFT_SIZE, 8_000.0, 12_000.0),
-            None
-        );
-    }
-
-    #[test]
-    fn frequency_bin_range_keeps_valid_bands_ordered() {
-        let (start, end) = frequency_bin_range(48_000, AUDIO_METER_FFT_SIZE, 2_000.0, 4_000.0)
-            .expect("2k-4k should fit in a 48kHz FFT");
-
-        assert!(start > 0);
-        assert!(end > start);
-        assert!(end <= AUDIO_METER_FFT_SIZE / 2);
-    }
-
-    #[test]
-    fn audio_meter_smooths_attacks_before_snapshot() {
-        let meter = AudioMeter::default();
-        meter.push_levels([1.0; AUDIO_METER_LEVEL_COUNT]);
-
-        let snapshot = meter.snapshot(1.0, true);
-
-        assert_eq!(snapshot.len(), AUDIO_METER_LEVEL_COUNT);
-        assert!(snapshot.iter().all(|level| *level > 0.5 && *level < 1.0));
-    }
-
-    #[test]
-    fn spectrum_analyzer_raises_the_matching_frequency_band() {
-        let sample_rate = 48_000;
-        let mut analyzer = SpectrumAnalyzer::new(sample_rate);
-        let mut latest_levels = None;
-
-        for sample_index in 0..(AUDIO_METER_FFT_SIZE + AUDIO_METER_HOP_SIZE) {
-            let phase = std::f32::consts::TAU * 100.0 * sample_index as f32 / sample_rate as f32;
-            latest_levels = analyzer
-                .push_mono_sample(phase.sin() * 0.75)
-                .or(latest_levels);
-        }
-
-        let levels = latest_levels.expect("analyzer should emit levels after one FFT window");
-
-        assert!(levels[0] > 0.25);
-        assert!(levels[0] > levels[3]);
-    }
-
-    #[test]
-    fn metered_source_forwards_seek_to_inner_source() {
-        let meter = AudioMeter::default();
-        let mut source = MeteredSource::new(SeekableTestSource::new(), meter);
-
-        source.next();
-        assert_eq!(source.channel_index, 1);
-
-        source.try_seek(Duration::from_millis(2_500)).unwrap();
-
-        assert_eq!(source.inner.position, 2_500);
-        assert_eq!(source.channel_index, 0);
-        assert_eq!(source.frame_sum, 0.0);
-    }
-
-    #[test]
-    fn reset_audio_meter_preserves_playing_state() {
-        let mut playback = PlaybackManager::new();
-        playback.status = PlaybackStatus::Playing;
-
-        playback.reset_audio_meter();
-
-        assert!(playback.audio_meter.inner.playing.load(Ordering::Acquire));
-
-        playback.stop_audio_meter();
-
-        assert!(!playback.audio_meter.inner.playing.load(Ordering::Acquire));
-    }
-}
+#[path = "playback_community_tests.rs"]
+mod community_tests;

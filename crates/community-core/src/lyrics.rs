@@ -12,7 +12,7 @@ use std::{
 };
 
 const CURRENT_LYRICS_METADATA_VERSION: u32 = 1;
-const SIDECAR_EXTENSIONS: &[&str] = &["lrc", "txt"];
+const SIDECAR_EXTENSIONS: &[&str] = &["lrc", "txt", "ttml"];
 const SIDECAR_SEARCH_ANCESTOR_DEPTH: usize = 2;
 const BILINGUAL_TIME_TOLERANCE_SECONDS: f64 = 0.08;
 const SIDECAR_DIRECTORY_HINTS: &[&str] = &[
@@ -31,6 +31,7 @@ pub enum LyricsStatus {
 pub enum LyricsSourceKind {
     SidecarLrc,
     SidecarText,
+    SidecarTtml,
     EmbeddedSynced,
     EmbeddedText,
 }
@@ -51,6 +52,20 @@ pub struct LyricsLine {
     pub end_time: Option<f64>,
     pub translated_lyric: String,
     pub roman_lyric: String,
+    pub words: Vec<LyricsWord>,
+    #[serde(rename = "isBG")]
+    pub is_bg: bool,
+    #[serde(rename = "isDuet")]
+    pub is_duet: bool,
+    pub agent: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LyricsWord {
+    pub text: String,
+    pub start_time: f64,
+    pub end_time: f64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -90,19 +105,19 @@ pub struct ResolveTrackLyricsRequest {
 }
 
 #[derive(Debug, Clone)]
-struct LyricsCandidate {
-    source: LyricsSourceKind,
-    source_path: Option<String>,
-    kind: LyricsContentKind,
-    text: String,
-    lines: Vec<LyricsLine>,
-    title: String,
-    artist: String,
-    album: String,
-    by: String,
-    language: String,
-    offset_ms: i64,
-    match_score: u16,
+pub(super) struct LyricsCandidate {
+    pub(super) source: LyricsSourceKind,
+    pub(super) source_path: Option<String>,
+    pub(super) kind: LyricsContentKind,
+    pub(super) text: String,
+    pub(super) lines: Vec<LyricsLine>,
+    pub(super) title: String,
+    pub(super) artist: String,
+    pub(super) album: String,
+    pub(super) by: String,
+    pub(super) language: String,
+    pub(super) offset_ms: i64,
+    pub(super) match_score: u16,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -156,7 +171,12 @@ pub fn resolve_track_lyrics(
     }
 
     let mut candidates = collect_sidecar_candidates(&audio_path, &lookup_hints)?;
-    candidates.extend(collect_embedded_candidates(&audio_path)?);
+    if !candidates
+        .iter()
+        .any(|candidate| candidate.match_score == u16::MAX)
+    {
+        candidates.extend(collect_embedded_candidates(&audio_path)?);
+    }
 
     let selected_candidate = select_best_candidate(candidates);
     let normalized_audio_path = audio_path.to_string_lossy().to_string();
@@ -252,8 +272,14 @@ fn collect_sidecar_candidates(
 
     if let Some(explicit_path) = lookup_hints.lyrics_path.as_deref() {
         if is_supported_sidecar_file(explicit_path) {
-            let text = read_text_file(explicit_path)?;
             let source = detect_sidecar_source_kind(explicit_path);
+
+            if matches!(source, LyricsSourceKind::SidecarTtml) {
+                let text = crate::ttml::read_ttml(explicit_path)?;
+                return crate::ttml::parse_ttml_candidate(&text, explicit_path, u16::MAX)
+                    .map(|candidate| vec![candidate]);
+            }
+            let text = read_text_file(explicit_path)?;
 
             if let Some(candidate) = build_candidate_from_text(
                 &text,
@@ -261,7 +287,7 @@ fn collect_sidecar_candidates(
                 Some(explicit_path.to_string_lossy().to_string()),
                 u16::MAX,
             ) {
-                candidates.push(candidate);
+                return Ok(vec![candidate]);
             }
         }
     }
@@ -275,9 +301,21 @@ fn collect_sidecar_candidates(
             continue;
         }
 
-        let text = read_text_file(&sidecar_path)?;
         let source = detect_sidecar_source_kind(&sidecar_path);
         let match_score = score_sidecar_path(audio_path, &sidecar_path, lookup_hints);
+
+        if matches!(source, LyricsSourceKind::SidecarTtml) {
+            if let Ok(text) = crate::ttml::read_ttml(&sidecar_path) {
+                if let Ok(candidate) =
+                    crate::ttml::parse_ttml_candidate(&text, &sidecar_path, match_score)
+                {
+                    candidates.push(candidate);
+                }
+            }
+            continue;
+        }
+
+        let text = read_text_file(&sidecar_path)?;
 
         if let Some(candidate) = build_candidate_from_text(
             &text,
@@ -500,15 +538,6 @@ fn score_sidecar_path(audio_path: &Path, path: &Path, lookup_hints: &LyricsLooku
         score = score.max(780u16.saturating_sub(directory_penalty));
     }
 
-    if score > 0
-        && path
-            .extension()
-            .and_then(|value| value.to_str())
-            .is_some_and(|value| value.eq_ignore_ascii_case("lrc"))
-    {
-        score += 8;
-    }
-
     score
 }
 
@@ -668,8 +697,9 @@ fn sidecar_priority(path: &Path) -> (u8, String) {
         .unwrap_or_default()
         .to_ascii_lowercase();
     let rank = match extension.as_str() {
-        "lrc" => 0,
-        "txt" => 1,
+        "ttml" => 0,
+        "lrc" => 1,
+        "txt" => 2,
         _ => 9,
     };
 
@@ -752,6 +782,7 @@ fn detect_sidecar_source_kind(path: &Path) -> LyricsSourceKind {
         .as_deref()
     {
         Some("lrc") => LyricsSourceKind::SidecarLrc,
+        Some("ttml") => LyricsSourceKind::SidecarTtml,
         _ => LyricsSourceKind::SidecarText,
     }
 }
@@ -1198,6 +1229,19 @@ fn parse_lyrics_text(raw_text: &str) -> ParsedLyricsText {
             continue;
         }
 
+        if let Some(inline_timestamp_line) = parse_inline_timestamp_lrc_line(trimmed_line) {
+            parsed
+                .display_lines
+                .push(inline_timestamp_line.text.clone());
+            parsed.timed_entries.push(TimedLyricEntry {
+                start_time: inline_timestamp_line.timestamp,
+                text: inline_timestamp_line.text,
+                original_index: parsed.timed_entries.len(),
+            });
+
+            continue;
+        }
+
         if parsed_line.consumed_tag && parsed_line.text.trim().is_empty() {
             continue;
         }
@@ -1299,6 +1343,23 @@ fn parse_lrc_timestamp(value: &str) -> Option<f64> {
     }
 }
 
+#[derive(Debug)]
+struct InlineTimestampLrcLine {
+    timestamp: f64,
+    text: String,
+}
+
+fn parse_inline_timestamp_lrc_line(line: &str) -> Option<InlineTimestampLrcLine> {
+    let trimmed = line.trim();
+    let stripped = trimmed.strip_prefix('<')?;
+    let closing_index = stripped.find('>')?;
+    let tag_content = stripped[..closing_index].trim();
+    let timestamp = parse_lrc_timestamp(tag_content)?;
+    let text = normalize_lyric_line_text(trimmed);
+
+    Some(InlineTimestampLrcLine { timestamp, text })
+}
+
 fn build_synced_lines(mut timed_entries: Vec<TimedLyricEntry>, offset_ms: i64) -> Vec<LyricsLine> {
     if timed_entries.is_empty() {
         return Vec::new();
@@ -1322,6 +1383,10 @@ fn build_synced_lines(mut timed_entries: Vec<TimedLyricEntry>, offset_ms: i64) -
                 end_time: None,
                 translated_lyric: String::new(),
                 roman_lyric: String::new(),
+                words: Vec::new(),
+                is_bg: false,
+                is_duet: false,
+                agent: None,
             }
         })
         .collect::<Vec<_>>();
@@ -1403,6 +1468,10 @@ fn build_synced_lines(mut timed_entries: Vec<TimedLyricEntry>, offset_ms: i64) -
                 end_time: None,
                 translated_lyric: unique_non_empty_texts(translated_lines).join("\n"),
                 roman_lyric: unique_non_empty_texts(roman_lines).join("\n"),
+                words: Vec::new(),
+                is_bg: false,
+                is_duet: false,
+                agent: None,
             }
         })
         .collect::<Vec<_>>();
@@ -1433,6 +1502,10 @@ fn build_unsynced_lines(lines: Vec<String>) -> Vec<LyricsLine> {
             end_time: None,
             translated_lyric: String::new(),
             roman_lyric: String::new(),
+            words: Vec::new(),
+            is_bg: false,
+            is_duet: false,
+            agent: None,
         })
         .collect()
 }
@@ -1453,12 +1526,42 @@ fn collect_lyrics_display_lines(lines: &[LyricsLine]) -> Vec<String> {
 }
 
 fn normalize_lyric_line_text(value: &str) -> String {
-    value
+    strip_inline_lrc_timestamps(value)
         .replace("\r\n", "\n")
         .replace('\r', "\n")
         .trim_matches('\u{feff}')
         .trim()
         .to_string()
+}
+
+fn strip_inline_lrc_timestamps(value: &str) -> String {
+    let mut result = String::with_capacity(value.len());
+    let mut remaining = value;
+
+    while let Some(open_index) = remaining.find('<') {
+        let (before_tag, after_open) = remaining.split_at(open_index);
+        result.push_str(before_tag);
+
+        let tag_body = &after_open[1..];
+        let Some(close_index) = tag_body.find('>') else {
+            result.push_str(after_open);
+            return result;
+        };
+
+        let tag_content = tag_body[..close_index].trim();
+
+        if parse_lrc_timestamp(tag_content).is_some() {
+            remaining = &tag_body[close_index + 1..];
+            continue;
+        }
+
+        result.push('<');
+        result.push_str(&tag_body[..=close_index]);
+        remaining = &tag_body[close_index + 1..];
+    }
+
+    result.push_str(remaining);
+    result
 }
 
 fn normalize_unsynced_line(value: &str) -> String {
@@ -1580,9 +1683,10 @@ fn select_best_candidate(candidates: Vec<LyricsCandidate>) -> Option<LyricsCandi
     })
 }
 
-fn candidate_score(candidate: &LyricsCandidate) -> (u8, u16, u8, usize) {
+fn candidate_score(candidate: &LyricsCandidate) -> (bool, u16, u8, u8, usize) {
     let source_rank = match candidate.source {
         LyricsSourceKind::SidecarLrc => 4,
+        LyricsSourceKind::SidecarTtml => 5,
         LyricsSourceKind::SidecarText => 3,
         LyricsSourceKind::EmbeddedSynced => 2,
         LyricsSourceKind::EmbeddedText => 1,
@@ -1593,8 +1697,9 @@ fn candidate_score(candidate: &LyricsCandidate) -> (u8, u16, u8, usize) {
     };
 
     (
-        source_rank,
+        candidate.match_score == u16::MAX,
         candidate.match_score,
+        source_rank,
         timing_rank,
         candidate.lines.len(),
     )
@@ -1635,6 +1740,82 @@ pub fn find_active_line_index(lines: &[LyricsLine], position_seconds: f64) -> Op
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn explicit_text_binding_wins_over_automatic_lrc() {
+        let automatic = super::build_candidate_from_text(
+            "[00:01.00]Automatic",
+            super::LyricsSourceKind::SidecarLrc,
+            None,
+            100,
+        )
+        .unwrap();
+        let explicit = super::build_candidate_from_text(
+            "My chosen lyrics",
+            super::LyricsSourceKind::SidecarText,
+            None,
+            u16::MAX,
+        )
+        .unwrap();
+        let result = super::select_best_candidate(vec![explicit, automatic]).unwrap();
+        assert_eq!(result.text, "My chosen lyrics");
+    }
+
+    #[test]
+    fn ttml_discovery_falls_back_from_bad_auto_candidate_and_explicit_errors() {
+        let root = create_test_directory_root("ttml-fallback");
+        fs::create_dir_all(&root).unwrap();
+        let audio = root.join("Song.mp3");
+        let bad = root.join("Song.ttml");
+        let lrc = root.join("Song.lrc");
+        fs::write(&bad, "<!DOCTYPE tt><tt/>").unwrap();
+        fs::write(&lrc, "[00:01.00]LRC fallback").unwrap();
+        let hints = LyricsLookupHints::default();
+        let candidates = super::collect_sidecar_candidates(&audio, &hints).unwrap();
+        assert_eq!(
+            super::select_best_candidate(candidates).unwrap().source,
+            LyricsSourceKind::SidecarLrc
+        );
+        let explicit = LyricsLookupHints {
+            lyrics_path: Some(bad),
+            ..Default::default()
+        };
+        assert!(super::collect_sidecar_candidates(&audio, &explicit)
+            .unwrap_err()
+            .contains("DTD"));
+    }
+
+    #[test]
+    fn exact_lrc_beats_fuzzy_ttml_but_same_stem_ttml_wins() {
+        let root = create_test_directory_root("ttml-ranking");
+        let ttml = crate::ttml::parse_ttml_candidate(
+            "<tt xmlns=\"http://www.w3.org/ns/ttml\"><body><div><p begin=\"1s\" end=\"2s\">TTML</p></div></body></tt>",
+            &root.join("Song.ttml"), 800,
+        ).unwrap();
+        let lrc = super::build_candidate_from_text(
+            "[00:01.00]LRC",
+            LyricsSourceKind::SidecarLrc,
+            None,
+            1000,
+        )
+        .unwrap();
+        assert_eq!(
+            super::select_best_candidate(vec![ttml.clone(), lrc.clone()])
+                .unwrap()
+                .source,
+            LyricsSourceKind::SidecarLrc
+        );
+        let same_score_ttml = crate::ttml::parse_ttml_candidate(
+            "<tt xmlns=\"http://www.w3.org/ns/ttml\"><body><div><p begin=\"1s\" end=\"2s\">TTML</p></div></body></tt>",
+            &root.join("Song.ttml"), 1000,
+        ).unwrap();
+        assert_eq!(
+            super::select_best_candidate(vec![same_score_ttml, lrc])
+                .unwrap()
+                .source,
+            LyricsSourceKind::SidecarTtml
+        );
+    }
+
     #[test]
     fn decodes_utf16_lyrics_with_both_byte_orders_and_incomplete_tail() {
         for little_endian in [true, false] {
@@ -1682,6 +1863,37 @@ mod tests {
     }
 
     #[test]
+    fn strips_inline_word_timestamps_from_synced_lrc_lines() {
+        let parsed = parse_lyrics_text(
+            "[00:18.040]<00:18.040>你<00:18.340>的<00:18.510>影<00:18.760>子\n[00:21.320]<00:21.320>人<00:21.540>的<00:21.680>心",
+        );
+
+        assert_eq!(parsed.display_lines, vec!["你的影子", "人的心"]);
+
+        let lines = build_synced_lines(parsed.timed_entries, parsed.offset_ms);
+
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].text, "你的影子");
+        assert_eq!(lines[0].start_time, Some(18.04));
+        assert_eq!(lines[0].end_time, Some(21.32));
+        assert_eq!(lines[1].text, "人的心");
+    }
+
+    #[test]
+    fn parses_inline_word_timestamp_lines_without_lrc_prefix() {
+        let parsed = parse_lyrics_text(
+            "<00:18.040>你<00:18.340>的<00:18.510>影<00:18.760>子\n<00:21.320>人<00:21.540>的<00:21.680>心",
+        );
+
+        assert_eq!(parsed.display_lines, vec!["你的影子", "人的心"]);
+        assert_eq!(parsed.timed_entries.len(), 2);
+        assert_eq!(parsed.timed_entries[0].start_time, 18.04);
+        assert_eq!(parsed.timed_entries[0].text, "你的影子");
+        assert_eq!(parsed.timed_entries[1].start_time, 21.32);
+        assert_eq!(parsed.timed_entries[1].text, "人的心");
+    }
+
+    #[test]
     fn finds_active_synced_line_index() {
         let lines = vec![
             LyricsLine {
@@ -1691,6 +1903,10 @@ mod tests {
                 end_time: Some(3.0),
                 translated_lyric: String::new(),
                 roman_lyric: String::new(),
+                words: Vec::new(),
+                is_bg: false,
+                is_duet: false,
+                agent: None,
             },
             LyricsLine {
                 index: 1,
@@ -1699,6 +1915,10 @@ mod tests {
                 end_time: Some(6.0),
                 translated_lyric: String::new(),
                 roman_lyric: String::new(),
+                words: Vec::new(),
+                is_bg: false,
+                is_duet: false,
+                agent: None,
             },
             LyricsLine {
                 index: 2,
@@ -1707,6 +1927,10 @@ mod tests {
                 end_time: None,
                 translated_lyric: String::new(),
                 roman_lyric: String::new(),
+                words: Vec::new(),
+                is_bg: false,
+                is_duet: false,
+                agent: None,
             },
         ];
 

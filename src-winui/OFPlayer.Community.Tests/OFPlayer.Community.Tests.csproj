@@ -6,7 +6,9 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../OFPlayer.Community.Presentation/OFPlayer.Community.Presentation.csproj" />
     <Compile Include="../OFPlayer.Community/Services/DailyActivity.cs" Link="DailyActivity.cs" />
     <Compile Include="../OFPlayer.WindowsMedia/LocalMediaPath.cs" Link="LocalMediaPath.cs" />
+    <Compile Include="../OFPlayer.WindowsMedia/SubtitleTextEncoding.cs" Link="SubtitleTextEncoding.cs" />
   </ItemGroup>
 </Project>

@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml.Controls;
 using OFPlayer_WinUI.Models;
 
 namespace OFPlayer_WinUI.Views;
+
 /// <summary>
 /// The "go to the playing song" button. The list keeps the row the listener last picked selected
 /// while playback moves on by itself, so the playing song can be a few rows away, or hundreds. The
@@ -14,6 +15,7 @@ public sealed partial class LibraryPageView
     // The playing song's place in the whole collection, read when playback or the list changes.
     private int locateIndex = -1;
     private string? locatePlayingId;
+
     /// <summary>The song may have changed, or the list it is in: read where it is, then decide about the button.</summary>
     private void RefreshLocateTarget()
     {
@@ -34,15 +36,13 @@ public sealed partial class LibraryPageView
             var selectedElsewhere = Tracks.SelectedItems.Count > 0 && (row is null || !Tracks.SelectedItems.Contains(row));
             show = !inView || selectedElsewhere;
         }
-
         LocateButton.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
     }
 
     /// <summary>Whether the row's middle is inside the part of the list the playback bar leaves uncovered.</summary>
     private bool PlayingRowInView(int local)
     {
-        if (Tracks.ContainerFromIndex(local)is not FrameworkElement container || container.ActualHeight <= 0)
-            return false;
+        if (Tracks.ContainerFromIndex(local) is not FrameworkElement container || container.ActualHeight <= 0) return false;
         try
         {
             var middle = container.TransformToVisual(Tracks).TransformPoint(new Windows.Foundation.Point(0, 0)).Y + container.ActualHeight / 2;
@@ -57,8 +57,7 @@ public sealed partial class LibraryPageView
     private async void LocatePlayingClicked(object sender, RoutedEventArgs args)
     {
         using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.BeginOperation("LibraryPageView.xaml.LocatePlayingClicked");
-        if (viewModel is null || locateIndex < 0)
-            return;
+        if (viewModel is null || locateIndex < 0) return;
         // The jump to a marker on the rail and this one share the list's scroll and layout helpers.
         CancelTrackNavigationJump();
         var cancellation = new CancellationTokenSource();
@@ -69,12 +68,11 @@ public sealed partial class LibraryPageView
         {
             var index = viewModel.PlayingTrackIndex;
             var row = await viewModel.LocatePlayingTrackAsync(cancellation.Token);
-            if (cancellation.IsCancellationRequested || identity != viewModel.TrackNavigationIdentity || row is null)
-                return;
+            if (cancellation.IsCancellationRequested || identity != viewModel.TrackNavigationIdentity || row is null) return;
             trackNavigationPreviousSuppressedUntil = DateTimeOffset.UtcNow.AddMilliseconds(600);
             await WaitForTrackNavigationLayoutAsync(cancellation.Token);
-            if (cancellation.IsCancellationRequested || identity != viewModel.TrackNavigationIdentity)
-                return;
+            if (cancellation.IsCancellationRequested || identity != viewModel.TrackNavigationIdentity) return;
+
             var local = Math.Clamp(index - viewModel.TrackWindowOffset, 0, Math.Max(0, viewModel.Tracks.Count - 1));
             var scrollViewer = trackNavigationScrollViewer ?? FindTrackNavigationScrollViewer(Tracks);
             if (scrollViewer is not null && !PlayingRowInView(local))
@@ -85,26 +83,21 @@ public sealed partial class LibraryPageView
                 var rowHeight = realized is { ActualHeight: > 0 } ? realized.ActualHeight : 64;
                 // First by estimate, so the rows around it exist; then by where its own row landed.
                 await AnimateTrackNavigationScrollAsync(scrollViewer, local * rowHeight - Math.Max(0, (clear - rowHeight) / 2), cancellation.Token);
-                if (cancellation.IsCancellationRequested || identity != viewModel.TrackNavigationIdentity)
-                    return;
-                if (Tracks.ContainerFromItem(row)is FrameworkElement landed)
+                if (cancellation.IsCancellationRequested || identity != viewModel.TrackNavigationIdentity) return;
+                if (Tracks.ContainerFromItem(row) is FrameworkElement landed)
                 {
                     var top = landed.TransformToVisual(scrollViewer).TransformPoint(new Windows.Foundation.Point(0, 0)).Y;
-                    await AnimateTrackNavigationScrollAsync(scrollViewer, scrollViewer.VerticalOffset + top - Math.Max(0, (clear - landed.ActualHeight) / 2), cancellation.Token, 180);
+                    await AnimateTrackNavigationScrollAsync(scrollViewer,
+                        scrollViewer.VerticalOffset + top - Math.Max(0, (clear - landed.ActualHeight) / 2), cancellation.Token, 180);
                 }
-                else
-                    Tracks.ScrollIntoView(row, ScrollIntoViewAlignment.Leading);
+                else Tracks.ScrollIntoView(row, ScrollIntoViewAlignment.Leading);
             }
-
-            if (cancellation.IsCancellationRequested || identity != viewModel.TrackNavigationIdentity)
-                return;
+            if (cancellation.IsCancellationRequested || identity != viewModel.TrackNavigationIdentity) return;
             // The selection box moves to the song that is playing; nothing is played or changed.
             Tracks.SelectedItem = row;
             UpdateTrackNavigationActiveMarker();
         }
-        catch (OperationCanceledException)
-        {
-        }
+        catch (OperationCanceledException) { }
         finally
         {
             if (ReferenceEquals(trackNavigationJumpCancellation, cancellation))
@@ -112,7 +105,6 @@ public sealed partial class LibraryPageView
                 trackNavigationJumpCancellation = null;
                 trackNavigationJumping = false;
             }
-
             cancellation.Dispose();
             UpdateLocateButton();
         }

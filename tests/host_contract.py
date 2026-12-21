@@ -78,6 +78,54 @@ def main():
             assert len(rows)==2, rows
             ids={Path(row['source']['path']).name:row['id'] for row in rows}
             first=ids['first.wav'];missing=ids['missing.wav']
+            host.call('desktop_catalog_update_track', {
+                'trackId': first, 'patch': {'title': 'Fixture song', 'album': 'Fixture album', 'year': 2022},
+            })
+            structure = host.call('desktop_catalog_load_structure', {'includeRevision': True})
+            assert int(structure['catalogRevision']) > 0, structure
+            library_args = {'activeLibrary': library}
+            years = host.call('desktop_catalog_album_year_summary', library_args)
+            assert years['libraryId'] == library and years['catalogRevision'] == structure['catalogRevision'], years
+            assert years['yearFacets'] == [{'year': 2022, 'count': 1}], years
+            assert any(group['sampleTrackId'] == first and group['years'] == [2022] for group in years['groups']), years
+            overview = host.call('library_get_stored_metadata_overview', library_args)
+            assert overview['libraryId'] == library and overview['catalogRevision'] == years['catalogRevision'], overview
+            assert overview['totalTrackCount'] == 2, overview
+            for field, key in [('formats', 'wav'), ('sampleRates', '8000'), ('bitDepths', '16')]:
+                assert {'key': key, 'count': 2} in overview[field], overview
+            for command in ('desktop_catalog_album_year_summary', 'library_get_stored_metadata_overview'):
+                assert not host.response(host.send(command, {'activeLibrary': 'no-such-library'}))['ok']
+            passed.append('Versioned album years and stored audio histograms are scoped to an existing library')
+
+            providers = host.call('scraper_list_providers')
+            provider_ids = {provider['id'] for provider in providers}
+            assert {'music-brainz', 'lrclib'} <= provider_ids and len(provider_ids) == len(providers), providers
+            config = host.call('scraper_get_config')
+            assert {provider['id'] for provider in config['providers']} == provider_ids, config
+            assert all(not any(field in provider for field in ('apiKey', 'clientId', 'clientSecret'))
+                       for provider in config['providers']), config
+            passed.append('Scraper discovery and local configuration expose provider IDs without credential values')
+
+            engine = host.call('playback_get_audio_engine')
+            assert any(option['id'] == engine['preferredEngine'] and option['available'] for option in engine['engines']), engine
+            queue_ids = [missing, 'no-such-track', first, missing]
+            metadata = host.call('playback_session_queue_track_metadata', {'trackIds': queue_ids})
+            assert [row['id'] for row in metadata] == queue_ids, metadata
+            assert metadata[1]['title'] is None and metadata[1]['durationMs'] is None, metadata
+            assert metadata[2]['title'] == 'Fixture song' and metadata[2]['durationMs'] == 1000, metadata
+            passed.append('Audio engine status and ordered queue metadata use the Community playback schema')
+
+            m3u = base / 'Import fixture.m3u'
+            m3u.write_text('#EXTM3U\nmedia/first.wav\nmedia/not-found.wav\n', encoding='utf-8')
+            playlist_import = host.call('desktop_playlist_import_m3u', {'libraryId': library, 'path': str(m3u)})
+            imported_playlist = playlist_import['playlist']
+            assert imported_playlist['name'] == m3u.stem and imported_playlist['trackCount'] == 1, playlist_import
+            assert playlist_import['importedTracks'] == [] and playlist_import['skippedCount'] == 1, playlist_import
+            assert playlist_import['skippedFiles'][0]['fileName'] == 'media/not-found.wav', playlist_import
+            relations = host.call('catalog.snapshot')['playlistTrackRelations']
+            assert [row['trackId'] for row in relations if row['playlistId'] == imported_playlist['id']] == [first], relations
+            passed.append('M3U import reuses existing local tracks and reports missing entries')
+
             host.call('session.queue',{'trackIds':[first,missing]})
             before=host.call('session.snapshot')['session']
             invalid_queue=host.response(host.send('session.select',{'trackId':first,'queueTrackIds':[missing],'autoplay':False}))

@@ -34,18 +34,54 @@ impl Session {
             return self.command(alias, args);
         }
         match command {
-            "desktop_catalog_load_structure" => self.state.load_catalog_structure(),
+            "desktop_catalog_load_structure" => {
+                let mut result = self.state.load_catalog_structure()?;
+                // Legacy Community consumers require exactly these two top-level keys.
+                if !args.is_null() && args["includeRevision"].as_bool() != Some(true) {
+                    result
+                        .as_object_mut()
+                        .unwrap()
+                        .retain(|key, _| matches!(key.as_str(), "libraries" | "playlists"));
+                }
+                Ok(result)
+            }
+            "desktop_catalog_load_snapshot" => {
+                let mode = args["artworkMode"].as_str().unwrap_or("all");
+                if !matches!(mode, "none" | "album-covers" | "all") {
+                    return Err("Invalid artworkMode".into());
+                }
+                let artwork_mode = if args["includeArtwork"].as_bool() == Some(false) {
+                    "none"
+                } else {
+                    mode
+                };
+                encode(self.state.load_catalog_snapshot(Some(artwork_mode))?)
+            }
+            "desktop_catalog_album_year_summary" => {
+                if !args.as_object().is_some_and(|object| object.len() == 1) {
+                    return Err("Album year summary accepts only activeLibrary".into());
+                }
+                encode(
+                    self.state
+                        .album_year_summary(text(&args, "activeLibrary")?)?,
+                )
+            }
+            "library_get_stored_metadata_overview" => {
+                let id =
+                    ofplayer_community_core::stored_audio_metadata::active_library_argument(&args)?;
+                encode(self.state.stored_audio_metadata_overview(id)?)
+            }
             "desktop_catalog_get_track" => encode(self.state.get_track(
                 text(&args, "trackId")?,
                 args["includeArtwork"].as_bool().unwrap_or(true),
             )?),
-            "desktop_catalog_group_summary" => self.state.frontend_groups(
+            "desktop_catalog_group_summary" => self.state.group_summary_filtered(
                 args["activeLibrary"].as_str(),
-                text(&args, "groupKind")?,
+                args["groupKind"].as_str().unwrap_or("album"),
                 args["artistFilter"].as_str(),
             ),
             "desktop_catalog_query_group_tracks" => {
-                encode(self.state.frontend_group_tracks(&decode(args)?)?)
+                encode(self.state.query_group_tracks(&decode(args)?)?)
             }
             "desktop_catalog_update_track" => encode(
                 self.state
@@ -66,10 +102,13 @@ impl Session {
             "desktop_catalog_relink_local_track" => {
                 let id = text(&args, "trackId")?;
                 let path = local_file(text(&args, "path")?)?;
-                let mut track = self.state.get_track(id, false)?.ok_or("Track not found")?;
-                track["source"]["path"] = json!(path.to_string_lossy());
-                track["source"]["originalPath"] = json!(path.to_string_lossy());
-                encode(self.state.update_track(id, &track)?)
+                let prior = self.state.get_track(id, false)?.ok_or("Track not found")?;
+                let previous = args["previousPath"]
+                    .as_str()
+                    .or_else(|| prior["source"]["path"].as_str())
+                    .ok_or("Missing previous path")?;
+                self.state
+                    .relink_local_track(id, previous, &path.to_string_lossy())
             }
             "desktop_library_confirm_missing_cleanup" => {
                 let scan = self
@@ -119,9 +158,17 @@ impl Session {
                 Ok(json!({"preferences":self.state.load_preferences()?.unwrap_or(json!({}))}))
             }
             "desktop_preferences_save" => self.command("preferences.patch", args["patch"].clone()),
-            "desktop_history_load_stats" => encode(self.state.load_listening_stats(&decode(
-                args.get("request").cloned().unwrap_or(json!({})),
-            )?)?),
+            "desktop_history_load_recent" => {
+                let limit = args["limit"].as_u64().unwrap_or(100);
+                if !(1..=500).contains(&limit) {
+                    return Err("limit must be within 1..=500".into());
+                }
+                encode(self.state.load_recent_history(limit as usize)?)
+            }
+            "desktop_history_load_stats" => encode(
+                self.state
+                    .load_listening_stats(&decode(args.get("request").cloned().unwrap_or(args))?)?,
+            ),
             "desktop_storage_analyze" => encode(self.state.analyze_storage_usage()?),
             "desktop_storage_collect_garbage" => encode(self.state.collect_storage_garbage()?),
             "desktop_state_reset_all_data" => {
@@ -155,6 +202,44 @@ impl Session {
                 )?;
                 Ok(json!({"session":session,"editedTrackIds":edited}))
             }
+            "playback_suspend_output" => {
+                let state = self.player.suspend_output()?;
+                self.music_suspended = true;
+                self.ended = state.ended_counter;
+                self.persist()?;
+                encode(state)
+            }
+            "playback_reset" => {
+                self.player.pause_confirmed()?;
+                self.persist()?;
+                self.external_track = None;
+                self.music_suspended = false;
+                encode(self.player.reset())
+            }
+            "playback_session_next" => self.adjacent(1),
+            "playback_session_previous" => {
+                let threshold = args["restartThresholdSeconds"].as_f64().unwrap_or(3.0);
+                if !(0.0..=3600.0).contains(&threshold) {
+                    return Err("restartThresholdSeconds must be within 0..=3600".into());
+                }
+                let live = self.player.snapshot();
+                let saved = self.state.load_session_snapshot()?;
+                if live.active_track_id.is_some()
+                    && live.active_track_id == saved.current_track_id
+                    && live.current_time > threshold
+                {
+                    return self.command("playback.seek", json!({"seconds": 0}));
+                }
+                self.adjacent(-1)
+            }
+            "playback_session_handle_ended" => {
+                self.tick()?;
+                self.snapshot()
+            }
+            "playback_session_queue_track_metadata" => {
+                let ids: Vec<String> = decode(args["trackIds"].clone())?;
+                encode(self.state.queue_track_metadata(&ids)?)
+            }
             "playback_recover_output" => encode(self.player.recover_output()?),
             "playback_play_loaded" => encode(self.player.play()?),
             "playback_play_external" => {
@@ -176,7 +261,7 @@ impl Session {
                 .ok_or("Track not found")?;
                 let prefs = self.state.load_preferences()?.unwrap_or(json!({}));
                 let request = decode(
-                    json!({"trackId":id,"audioPath":track["source"]["path"],"originPath":track["source"]["originalPath"],"title":track["title"],"artist":track["artist"],"album":track["album"],"fileName":track["fileName"],"lyricsPath":track["lyricsPath"],"lyricsDirectories":prefs["lyricsScanDirectories"],"positionSeconds":args["positionSeconds"]}),
+                    json!({"trackId":id,"audioPath":track["source"]["path"],"originPath":track["source"].get("originPath").unwrap_or(&track["source"]["originalPath"]),"title":track["title"],"artist":track["artist"],"album":track["album"],"fileName":track["fileName"],"lyricsPath":track["lyricsPath"],"lyricsDirectories":prefs["lyricsScanDirectories"],"positionSeconds":args["positionSeconds"]}),
                 )?;
                 encode(lyrics::resolve_track_lyrics(request)?)
             }
@@ -217,14 +302,26 @@ impl Session {
                     .frontend_save_json("externalLibraries.connections", &list)?;
                 Ok(list)
             }
-            "playback_get_audio_engine" => Ok(
-                json!({"activeEngine":"default","preferredEngine":"default","engines":[{"id":"default","name":"Windows default","available":true}],"error":null}),
-            ),
+            "external_library_provider_capabilities" => {
+                let request = args.get("request").unwrap_or(&args);
+                encode(
+                    ofplayer_community_core::external_sources::provider_capabilities(text(
+                        request, "provider",
+                    )?),
+                )
+            }
+            "playback_get_audio_engine" => encode(self.player.audio_engine_status()),
             "playback_set_audio_engine" => {
-                if args["engine"].as_str() != Some("default") {
-                    return Err("Audio engine unavailable in this build".into());
+                let engine = text(&args, "engine")?;
+                let old = self.player.audio_engine_status().preferred_engine;
+                let status = self.player.set_audio_engine(engine)?;
+                let mut preferences = self.state.load_preferences()?.unwrap_or(json!({}));
+                preferences["audioEngine"] = json!(status.preferred_engine);
+                if let Err(error) = self.state.save_preferences(&preferences) {
+                    let _ = self.player.set_audio_engine(old);
+                    return Err(error);
                 }
-                self.frontend_command("playback_get_audio_engine", json!({}))
+                encode(status)
             }
             "storage_configure_watch" => {
                 let sender = self.watch_sender.clone();
@@ -246,7 +343,9 @@ impl Session {
                     value["queued"] = json!(0);
                     Ok(value)
                 }
-                Err(_) => Ok(json!({"enabled":false,"queued":0,"path":"","directory":"","directoryKind":"unavailable"})),
+                Err(_) => Ok(
+                    json!({"enabled":false,"queued":0,"path":"","directory":"","directoryKind":"unavailable"}),
+                ),
             },
             "diagnostics_log_event" => {
                 let payload = args.get("request").cloned().unwrap_or(args);
@@ -295,145 +394,231 @@ pub fn network_job(command: &str, args: Value) -> Result<Value, String> {
     })
 }
 
-pub fn import_job(
-    command: &str,
-    mut args: Value,
-    progress: impl Fn(Value),
-) -> Result<Value, String> {
+pub fn import_job(command: &str, args: Value, progress: impl Fn(Value)) -> Result<Value, String> {
+    use ofplayer_community_core::{fast_index, playlist_import};
     let library = text(&args, "libraryId")?.to_string();
+    let cancel = &IMPORT_CANCELLED;
     let mut state = DesktopStateStore::default();
     state.initialize()?;
-    let mut playlist_name = None;
+    let report_progress = |phase: &str, processed: usize, total: usize, path: &str| {
+        progress(json!({
+            "phase": phase, "processed": processed, "total": total,
+            "percent": processed as f64 * 100.0 / total.max(1) as f64,
+            "currentFile": path,
+        }));
+    };
     if command == "desktop_catalog_refresh_browse_metadata" {
-        let catalog = state.load_catalog_snapshot(Some("none"))?;
-        let mut updated = 0;
-        for track in catalog
-            .tracks
-            .iter()
-            .filter(|t| t["libraryId"].as_str() == Some(&library))
-        {
-            if IMPORT_CANCELLED.load(Ordering::Relaxed) {
-                break;
-            }
-            if track["communityBrowseVersion"].as_u64() == Some(1) {
-                continue;
-            }
-            let artist = track["artist"].as_str().unwrap_or("");
-            let modified = track["source"]["path"].as_str().and_then(|p| {
-                ofplayer_community_core::catalog_browse::modified_at_ms(Path::new(p))
-            });
-            state.update_track(text(track,"id")?,&json!({"artists":ofplayer_community_core::catalog_browse::artist_names([artist]),"modifiedAtMs":modified,"communityBrowseVersion":1}))?;
-            updated += 1;
+        return state.refresh_browse_metadata(&library, cancel, |done, total, path| {
+            report_progress("refreshing", done, total, path);
+        });
+    }
+
+    let mut directories = Vec::<String>::new();
+    let mut discovered = Vec::new();
+    let mut scan_stats = fast_index::ScanStats::new();
+    let mut tracking = None;
+    let mut playlist = None;
+    let mut skipped = Vec::new();
+    let scanned = command == "desktop_library_scan_import";
+    let files: Vec<LibraryImportFileInput> = if scanned {
+        directories = decode(args["directories"].clone())?;
+        for directory in &mut directories {
+            *directory = super::local_path(directory)?.to_string_lossy().into_owned();
         }
-        return Ok(
-            json!({"updatedMetadataCount":updated,"importedTracks":[],"skippedCount":0,"skippedFiles":[],"cancelled":IMPORT_CANCELLED.load(Ordering::Relaxed)}),
-        );
-    }
-    if command == "desktop_library_scan_import" {
-        let scan = storage::scan_audio_files_with_progress(
-            decode(json!({"directories":args["directories"]}))?,
-            |_| {},
+        ofplayer_community_core::desktop_state::validate_native_host_scan_roots(&directories)?;
+        let scan = storage::scan_audio_files_cancellable(
+            storage::ScanDirectoriesRequest {
+                directories: directories.clone(),
+            },
+            cancel,
+            |p| {
+                report_progress(
+                    "scanning",
+                    p.directories_processed,
+                    p.directories_discovered,
+                    &p.current_path,
+                )
+            },
         )?;
-        args["files"] = json!(scan
-            .files
+        scan_stats = scan.stats;
+        discovered = scan.files.iter().map(|file| file.path.clone()).collect();
+        if !cancel.load(Ordering::Relaxed) {
+            tracking = Some(state.reconcile_local_files(
+                &library,
+                &discovered,
+                &scan_stats,
+                cancel,
+                |done, total, path| report_progress("tracking", done, total, path),
+            )?);
+        }
+        scan.files
             .into_iter()
-            .map(|f| json!({"sourcePath":f.path,"fileName":f.file_name}))
-            .collect::<Vec<_>>());
+            .map(|file| LibraryImportFileInput {
+                source_path: file.path,
+                file_name: Some(file.file_name),
+                original_path: None,
+            })
+            .collect()
     } else if command == "desktop_playlist_import_m3u" {
-        let path = local_file(text(&args, "path")?)?;
-        let parent = path.parent().ok_or("Playlist has no parent")?;
-        let contents = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-        let files=contents.trim_start_matches('\u{feff}').lines().map(str::trim).filter(|s|!s.is_empty()&&!s.starts_with('#')).map(|s|{let p=Path::new(s);let p=if p.is_absolute(){p.to_path_buf()}else{parent.join(p)};json!({"sourcePath":p.to_string_lossy(),"fileName":p.file_name().map(|s|s.to_string_lossy())})}).collect::<Vec<_>>();
-        args["files"] = json!(files);
-        playlist_name = Some(
-            path.file_stem()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_string(),
-        );
-    }
-    let files: Vec<LibraryImportFileInput> = decode(args["files"].clone())?;
-    if files.len() > 20000 {
+        let parsed = playlist_import::read(&local_file(text(&args, "path")?)?)?;
+        skipped = parsed.skipped;
+        let paths: Vec<_> = parsed
+            .paths
+            .into_iter()
+            .filter(|path| match local_file(path) {
+                Ok(_) => true,
+                Err(error) => {
+                    skipped.push(json!({"fileName":path,"reason":error}));
+                    false
+                }
+            })
+            .collect();
+        let files = paths
+            .iter()
+            .map(|path| LibraryImportFileInput {
+                source_path: path.clone(),
+                file_name: None,
+                original_path: None,
+            })
+            .collect();
+        playlist = Some((parsed.name, paths));
+        files
+    } else {
+        decode(args["files"].clone())?
+    };
+    if files.len() > 20_000 {
         return Err("Too many files in one import".into());
     }
+    if command == "import.files" {
+        for file in &files {
+            local_file(&file.source_path)?;
+        }
+    }
+    let discovered_total = files.len();
+    let files = files
+        .into_iter()
+        .filter_map(|mut file| match local_file(&file.source_path) {
+            Ok(_) => {
+                if file
+                    .original_path
+                    .as_deref()
+                    .is_some_and(|path| local_file(path).is_err())
+                {
+                    file.original_path = None;
+                }
+                Some(file)
+            }
+            Err(error) => {
+                skipped.push(json!({"fileName":file.file_name,"reason":error}));
+                None
+            }
+        })
+        .collect();
     let candidates = state.filter_library_import_candidates(&LibraryImportCandidatesRequest {
         library_id: library.clone(),
-        files: files.clone(),
-        respect_deleted_import_paths: args["respectDeletedImportPaths"].as_bool(),
+        files,
+        respect_deleted_import_paths: args["respectDeletedImportPaths"]
+            .as_bool()
+            .or(scanned.then_some(true)),
     })?;
-    let candidate_value = encode(candidates)?;
-    let candidate_files = candidate_value.as_array().cloned().unwrap_or_default();
-    let mut imported = Vec::new();
-    let mut skipped = Vec::new();
-    for (i, file) in candidate_files.iter().enumerate() {
-        if IMPORT_CANCELLED.load(Ordering::Relaxed) {
-            break;
-        }
-        match super::import_files(json!({"libraryId":library,"files":[file]})) {
-            Ok(value) => {
-                if let Some(items) = value
-                    .as_array()
-                    .or_else(|| value["importedTracks"].as_array())
-                {
-                    imported.extend(items.iter().cloned());
-                }
-            }
-            Err(error) => skipped.push(json!({"fileName":file["fileName"],"reason":error})),
-        }
-        progress(
-            json!({"phase":"importing","processed":i+1,"total":candidate_files.len(),"percent":((i+1)as f64/candidate_files.len().max(1)as f64)*100.0,"currentFile":file["fileName"]}),
-        );
-    }
-    let mut result = json!({"importedTracks":imported,"skippedCount":skipped.len(),"skippedFiles":skipped,"cancelled":IMPORT_CANCELLED.load(Ordering::Relaxed)});
-    if let Some(name) = playlist_name {
-        let playlist = state.create_playlist(&decode(json!({"libraryId":library,"name":name}))?)?;
-        let id = playlist
-            .get("id")
-            .or_else(|| playlist.get("playlist").and_then(|p| p.get("id")))
-            .and_then(Value::as_str)
-            .ok_or("Playlist creation returned no id")?;
-        let catalog = state.load_catalog_snapshot(Some("none"))?;
-        for file in &files {
-            if let Some(track) = catalog.tracks.iter().find(|t| {
-                t["source"]["path"].as_str() == Some(&file.source_path)
-                    || t["source"]["originalPath"].as_str() == Some(&file.source_path)
-            }) {
-                state.add_track_to_playlist(&decode(
-                    json!({"playlistId":id,"trackId":track["id"]}),
-                )?)?;
-            }
-        }
-        result["playlist"] = playlist;
-    }
-    if command == "desktop_library_scan_import" && !IMPORT_CANCELLED.load(Ordering::Relaxed) {
-        let dirs: Vec<String> = decode(args["directories"].clone())?;
-        let catalog = state.load_catalog_snapshot(Some("none"))?;
-        let mut missing = Vec::new();
-        for track in catalog
-            .tracks
+    let candidate_total = candidates.len();
+    let batch = fast_index::prepare(
+        storage::PrepareTrackImportsRequest {
+            library_id: library.clone(),
+            files: candidates
+                .into_iter()
+                .map(|file| storage::PrepareTrackImportInput {
+                    source_path: file.source_path,
+                    file_name: file.file_name,
+                    original_path: file.original_path,
+                })
+                .collect(),
+        },
+        &fast_index::ArtworkBatch::default(),
+        cancel,
+        |p| report_progress("importing", p.processed, p.total, &p.current_file),
+    )?;
+    let diagnostics = &batch.diagnostics;
+    let skipped_count = skipped.len() + diagnostics.skipped_count;
+    skipped.extend(
+        batch
+            .skipped_files
             .iter()
-            .filter(|t| t["libraryId"].as_str() == Some(&library))
-        {
-            let Some(path) = track["source"]["path"].as_str() else {
-                continue;
-            };
-            if !dirs.iter().any(|d| Path::new(path).starts_with(d)) {
-                continue;
-            }
-            if !matches!(std::fs::metadata(path),Err(e) if e.kind()==std::io::ErrorKind::NotFound) {
-                continue;
-            }
-            let id = text(track, "id")?;
-            missing.push(json!({"trackId":id,"title":track["title"],"sourcePath":path,"playlistRelationCount":catalog.playlist_track_relations.iter().filter(|p|p["trackId"].as_str()==Some(id)).count()}));
+            .map(|file| json!({"fileName":file.file_name,"reason":file.reason})),
+    );
+    skipped.truncate(20);
+    let request = LibraryPreparedTrackImportRequest {
+        library_id: library.clone(),
+        tracks: batch.tracks.clone(),
+    };
+    let (imported, playlist) = state.import_prepared(
+        &request,
+        playlist
+            .as_ref()
+            .map(|(name, paths)| (name.as_str(), paths.as_slice())),
+        Some((&batch, cancel)),
+    )?;
+    if command == "import.files" {
+        return encode(imported);
+    }
+    let cancelled = cancel.load(Ordering::Relaxed) && imported.is_empty() && playlist.is_none();
+    if !imported.is_empty()
+        || tracking
+            .as_ref()
+            .is_some_and(|report| report.relinked_count > 0)
+    {
+        if let Err(error) = state.warm_browse_cache(&library) {
+            eprintln!("[community-host] could not warm browse cache: {error}");
         }
-        let token = uuid::Uuid::new_v4().to_string();
-        state.frontend_save_json(
-            "community.missingScan",
-            &json!({"id":token,"libraryId":library,"tracks":missing}),
+    }
+    let phase = if cancelled {
+        "cancelled"
+    } else if candidate_total == 0 {
+        "empty"
+    } else {
+        "complete"
+    };
+    let mut result = json!({
+        "phase": phase,
+        "discoveredTotal": discovered_total,
+        "candidateTotal": candidate_total,
+        "metadataFallbackCount": diagnostics.metadata_fallback_count,
+        "importedTracks": imported, "skippedCount": skipped_count, "skippedFiles": skipped,
+        "cancelled": cancelled,
+    });
+    if command == "desktop_playlist_import_m3u" {
+        result["playlist"] = json!(playlist);
+    }
+    if let Some(tracking) = tracking {
+        result = tracking.decorate(result);
+    }
+    if scanned && !cancelled {
+        let missing = state.preview_missing_local_indexed_tracks_scanned(
+            &LocalIndexInvalidationRequest {
+                library_id: library.clone(),
+                directories,
+                discovered_paths: discovered,
+            },
+            Some(&scan_stats),
         )?;
+        let total = missing.missing_tracks.len();
+        let tracks = missing
+            .missing_tracks
+            .into_iter()
+            .take(2000)
+            .collect::<Vec<_>>();
+        let token = (!tracks.is_empty()).then(|| uuid::Uuid::new_v4().to_string());
+        let scan = token.as_ref().map_or(
+            Value::Null,
+            |id| json!({"id":id,"libraryId":library,"tracks":tracks}),
+        );
+        state.frontend_save_json("community.missingScan", &scan)?;
         result["missingScanId"] = json!(token);
-        result["missingTotal"] = json!(missing.len());
-        result["missingTracks"] = json!(missing);
+        result["missingTotal"] = json!(total);
+        result["missingTracksTruncated"] = json!(total > tracks.len());
+        result["missingTracks"] = json!(tracks);
+        result["missingLibraryId"] = json!(library);
+        result["affectedPlaylistCount"] = json!(missing.affected_playlist_count);
     }
     Ok(result)
 }

@@ -9,7 +9,7 @@
     <Grid
         x:Name="BarRoot"
         Background="{ThemeResource OFPlayerPlaybackSurfaceBrush}"
-        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+        BorderBrush="{ThemeResource OFPlayerCardBorderBrush}"
         BorderThickness="0,1,0,0"
         Padding="24,8,24,4"
         ColumnSpacing="12"
@@ -25,6 +25,29 @@
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
+
+        <Border x:Name="ChristmasHairline" Grid.Row="0" Grid.ColumnSpan="3" Height="1" VerticalAlignment="Top"
+                Margin="-24,-8,-24,0" Background="{ThemeResource OFPlayerChristmasHairlineBrush}"
+                Visibility="Collapsed" IsHitTestVisible="False"/>
+        <!-- Sculpted organic snow ridge resting atop the playback bar seam + delicate corner frost filigree.
+             The ridge thickens while paused and melts to a thin crest while playing. -->
+        <views:WinterSnowCap Grid.Row="0" Grid.ColumnSpan="3" Height="16" RidgeHeight="10.5" CornerInset="12" Seed="5"
+                             VerticalAlignment="Top" Margin="-24,-23,-24,0" FollowsPlaybackDepth="True"/>
+        <views:WinterCornerFrost Grid.RowSpan="3" Grid.ColumnSpan="3" Width="66" Height="42" Placement="BottomLeft"
+                                 HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="-24,0,0,-4"/>
+        <views:WinterCornerFrost Grid.RowSpan="3" Grid.ColumnSpan="3" Width="70" Height="44" Placement="TopRight"
+                                 HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-8,-24,0"/>
+        <views:WinterCornerFrost Grid.RowSpan="3" Grid.ColumnSpan="3" Width="62" Height="38" Placement="BottomRight"
+                                 HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,-24,-4"/>
+        <!-- Festive micro-craft resting on the ridge: snow-dusted spruce at the quiet far left, the
+             reindeer-pulled sleigh that rests right of the transport and gallops across the bar while
+             the music plays, and sleigh bells beside the right frost. All of it stands above the bar
+             seam, clear of every label, icon and button. -->
+        <views:WinterSpruceAccent Grid.Row="0" Grid.Column="0" Width="42" Height="20" Variant="MiniTrees"
+                                  HorizontalAlignment="Left" VerticalAlignment="Top" Margin="30,-29,0,0"/>
+        <views:WinterSleighRun Grid.Row="0" Grid.ColumnSpan="3" Height="30" VerticalAlignment="Top" Margin="-24,-38,-24,0"/>
+        <views:WinterBellAccent Grid.Row="0" Grid.Column="2" Width="20" Height="20"
+                                HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-27,-6,0"/>
 
         <Grid Grid.Row="1" Grid.Column="0" VerticalAlignment="Center">
           <Grid x:Name="PreviousTrack" ColumnSpacing="12" IsHitTestVisible="False" Visibility="Collapsed">
@@ -48,31 +71,60 @@
             </Border>
             <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="4">
                 <TextBlock x:Name="NowLabel" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                <TextBlock x:Name="NowSub" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                <StackPanel x:Name="NowMetadataLinks" Orientation="Horizontal" Spacing="4">
+                    <HyperlinkButton x:Name="NowArtist" Padding="0" MinHeight="0" FontSize="12" Click="NowArtistClicked" Tapped="MetadataTapped"/>
+                    <TextBlock x:Name="NowAlbumSeparator" Text="·" VerticalAlignment="Center" Visibility="Collapsed"/>
+                    <HyperlinkButton x:Name="NowAlbum" Padding="0" MinHeight="0" FontSize="12" Click="NowAlbumClicked" Tapped="MetadataTapped" Visibility="Collapsed"/>
+                </StackPanel>
+                <TextBlock x:Name="NowMetadataPlain" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" Visibility="Collapsed"/>
             </StackPanel>
           </Grid>
         </Grid>
 
         <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
             <Button x:Name="ShuffleButton" Style="{StaticResource QuietButtonStyle}" Click="ToggleShuffle">
-                <FontIcon x:Name="ShuffleIcon" Glyph="&#xE8B1;" FontSize="16"/>
+                <Grid>
+                    <Grid x:Name="ShuffleIndicator" Visibility="Collapsed" IsHitTestVisible="False">
+                        <Border Margin="-7,-5" CornerRadius="5" Background="{ThemeResource SubtleFillColorSecondaryBrush}"/>
+                        <Border Width="8" Height="3" CornerRadius="1.5" VerticalAlignment="Bottom"
+                                Margin="0,0,0,-5" Background="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
+                    </Grid>
+                    <FontIcon x:Name="ShuffleIcon" Glyph="&#xE8B1;" FontSize="16"/>
+                </Grid>
             </Button>
             <Button x:Name="PreviousButton" Style="{StaticResource QuietButtonStyle}" Click="PlayPrevious">
                 <FontIcon Glyph="&#xE892;" FontSize="14"/>
             </Button>
-            <Button x:Name="PlayButton" Click="TogglePlayback" Width="44" Height="44" Padding="0" CornerRadius="22" Style="{StaticResource AccentButtonStyle}">
-                <SymbolIcon Symbol="Play"/>
-            </Button>
+            <Grid Width="44" Height="44">
+                <Button x:Name="PlayButton" Click="TogglePlayback" Width="44" Height="44" Padding="0" CornerRadius="22" Style="{StaticResource AccentButtonStyle}">
+                    <SymbolIcon Symbol="Play"/>
+                </Button>
+                <views:WinterSnowCap Width="26" Height="10" RidgeHeight="6.5" CornerInset="1.5" Arched="True" Seed="9"
+                                     HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,-6,0,0"
+                                     FollowsPlaybackDepth="True"/>
+            </Grid>
             <Button x:Name="NextButton" Style="{StaticResource QuietButtonStyle}" Click="PlayNext">
                 <FontIcon Glyph="&#xE893;" FontSize="14"/>
             </Button>
-            <Button x:Name="PlayModeButton" Style="{StaticResource QuietButtonStyle}" Click="CycleRepeatMode">
-                <FontIcon x:Name="PlayModeIcon" Glyph="&#xE8EE;" FontSize="16"/>
+            <Button x:Name="RepeatButton" Style="{StaticResource QuietButtonStyle}" Click="CycleRepeatMode">
+                <Grid>
+                    <FontIcon x:Name="RepeatIcon" Glyph="&#xE8EE;" FontSize="16"/>
+                    <ProgressRing x:Name="PlayModeProgress" Width="16" Height="16" IsActive="False" Visibility="Collapsed"/>
+                </Grid>
             </Button>
         </StackPanel>
 
         <StackPanel Grid.Row="1" Grid.Column="2" Orientation="Horizontal" Spacing="2" HorizontalAlignment="Right" VerticalAlignment="Center">
-            <Button x:Name="LyricsButton" Style="{StaticResource QuietButtonStyle}" Click="ToggleLyrics"><FontIcon x:Name="LyricsIcon" Glyph="&#xED1E;" FontSize="16"/></Button>
+            <Button x:Name="LyricsButton" Style="{StaticResource QuietButtonStyle}" Click="ToggleLyrics">
+                <Grid>
+                    <Grid x:Name="LyricsIndicator" Visibility="Collapsed" IsHitTestVisible="False">
+                        <Border Margin="-7,-5" CornerRadius="5" Background="{ThemeResource SubtleFillColorSecondaryBrush}"/>
+                        <Border Width="8" Height="3" CornerRadius="1.5" VerticalAlignment="Bottom"
+                                Margin="0,0,0,-5" Background="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
+                    </Grid>
+                    <FontIcon x:Name="LyricsIcon" Glyph="&#xED1E;" FontSize="16"/>
+                </Grid>
+            </Button>
             <Button x:Name="QueueButton" Style="{StaticResource QuietButtonStyle}" Click="RequestQueue"><FontIcon Glyph="&#xE8FD;" FontSize="16"/></Button>
             <!-- Volume and the output device are one decision about where the sound goes, so the device
                  is chosen inside the volume panel. Song details open from the playing song itself. -->

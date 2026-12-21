@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A Settings topic's icon in the tile every card shares. The artwork comes from the Settings
+     icon export (assets/settings-icons); it sits beside the card's title, so screen readers skip it. -->
+<UserControl
+    x:Class="OFPlayer_WinUI.Views.SettingsIconTile"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    IsHitTestVisible="False" IsTabStop="False" AutomationProperties.AccessibilityView="Raw">
+  <Border Width="40" Height="40" CornerRadius="8" Background="{ThemeResource SubtleFillColorSecondaryBrush}">
+    <ContentPresenter x:Name="Glyph" HorizontalAlignment="Center" VerticalAlignment="Center"
+                      Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+  </Border>
+</UserControl>

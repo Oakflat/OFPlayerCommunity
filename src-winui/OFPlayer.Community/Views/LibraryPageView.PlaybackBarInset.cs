@@ -4,6 +4,7 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 
 namespace OFPlayer_WinUI.Views;
+
 /// <summary>
 /// The playback bar is frosted glass laid over the bottom of this page, so the song list runs
 /// on underneath it. What must stay reachable keeps clear by the bar's height: the lists scroll
@@ -13,6 +14,7 @@ public sealed partial class LibraryPageView
 {
     private double playbackBarInset;
     private (Thickness Tracks, Thickness Groups, Thickness Footer)? playbackBarInsetBase;
+
     /// <summary>The part of the track viewport the playback bar leaves uncovered.</summary>
     private double TrackViewportClearHeight => Math.Max(0, TrackViewport.ActualHeight - playbackBarInset);
 
@@ -26,22 +28,13 @@ public sealed partial class LibraryPageView
             Tracks.SizeChanged += (_, _) => InsetScrollBar(Tracks);
             GroupsList.SizeChanged += (_, _) => InsetScrollBar(GroupsList);
         }
-        else if (Math.Abs(inset - playbackBarInset) < 0.5)
-            return;
+        else if (Math.Abs(inset - playbackBarInset) < 0.5) return;
         playbackBarInset = inset;
-        var(tracks, groups, footer) = playbackBarInsetBase.Value;
-        Tracks.Padding = tracks with
-        {
-            Bottom = tracks.Bottom + inset
-        };
-        GroupsList.Padding = groups with
-        {
-            Bottom = groups.Bottom + inset
-        };
-        CatalogFooter.Margin = footer with
-        {
-            Bottom = footer.Bottom + inset
-        };
+
+        var (tracks, groups, footer) = playbackBarInsetBase.Value;
+        Tracks.Padding = tracks with { Bottom = tracks.Bottom + inset };
+        GroupsList.Padding = groups with { Bottom = groups.Bottom + inset };
+        CatalogFooter.Margin = footer with { Bottom = footer.Bottom + inset };
         LocateButton.Margin = new Thickness(0, 0, 36, 16 + inset);
         // Lyrics centre their current line, and the remote and empty panels end in buttons:
         // these stop above the bar rather than run under it.
@@ -54,10 +47,8 @@ public sealed partial class LibraryPageView
 
     private void InsetScrollBar(ListViewBase list)
     {
-        if (FindTrackNavigationScrollViewer(list)is not { } viewer)
-            return;
-        if (FindScrollBar(viewer, "VerticalScrollBar")is { } bar)
-            bar.Margin = new Thickness(0, 0, 0, playbackBarInset);
+        if (FindTrackNavigationScrollViewer(list) is not { } viewer) return;
+        if (FindScrollBar(viewer, "VerticalScrollBar") is { } bar) bar.Margin = new Thickness(0, 0, 0, playbackBarInset);
     }
 
     private static ScrollBar? FindScrollBar(DependencyObject parent, string name)
@@ -65,15 +56,11 @@ public sealed partial class LibraryPageView
         for (var index = 0; index < VisualTreeHelper.GetChildrenCount(parent); index++)
         {
             var child = VisualTreeHelper.GetChild(parent, index);
-            if (child is ScrollBar { Name: var found } bar && found == name)
-                return bar;
+            if (child is ScrollBar { Name: var found } bar && found == name) return bar;
             // The rows live under the content presenter; the scroll bars are its siblings.
-            if (child is ScrollContentPresenter)
-                continue;
-            if (FindScrollBar(child, name)is { } nested)
-                return nested;
+            if (child is ScrollContentPresenter) continue;
+            if (FindScrollBar(child, name) is { } nested) return nested;
         }
-
         return null;
     }
 }

@@ -80,7 +80,7 @@ public sealed record AudioEngineStatus(
 
     public bool CanSelect(string id) => Engines.Any(engine => engine.Id == id && engine.Available);
 
-    public static string KnownId(string? value) => value is "default" or "xaudio2" or "wasapi-exclusive"
+    public static string KnownId(string? value) => value is "default" or "wasapi-shared" or "xaudio2" or "wasapi-exclusive"
         ? value : throw new FormatException("Unknown audio engine id.");
 
     private static string RequiredId(JsonElement value, string name) =>

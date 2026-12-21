@@ -12,12 +12,15 @@ pub struct SortableTrack {
     pub id: String,
     pub library_id: String,
     pub original_index: u32,
+    #[serde(skip)]
+    pub search_text: Option<std::sync::Arc<str>>,
     pub display_title: Option<String>,
     pub title: Option<String>,
     pub artist: Option<String>,
     #[serde(default)]
     pub artists: Vec<String>,
     pub added_at_ms: Option<i64>,
+    pub created_at_ms: Option<i64>,
     pub modified_at_ms: Option<i64>,
     pub album_artist: Option<String>,
     pub album: Option<String>,
@@ -43,6 +46,7 @@ pub struct QueryTrackRow {
     pub display_title: Option<String>,
     pub title: Option<String>,
     pub artist: Option<String>,
+    pub artists: Vec<String>,
     pub album_artist: Option<String>,
     pub album: Option<String>,
     pub file_name: Option<String>,
@@ -115,7 +119,7 @@ pub fn query_tracks(request: QueryTracksRequest) -> Result<QueryTracksResult, St
     let total_start = Instant::now();
     let process_start = capture_process_resource_snapshot();
     let mut step_profiles = Vec::new();
-    let search_query = normalize_query(&request.search_query);
+    let search_query = crate::catalog_browse::text_key(&request.search_query);
     let type_filter = normalize_type_filter(&request.type_filter);
     let sort_option = normalize_sort_option(&request.sort_option);
     let include_track_ids = request.include_track_ids.unwrap_or(false);
@@ -234,6 +238,11 @@ fn project_track_row(track: SortableTrack) -> QueryTrackRow {
         library_id: track.library_id,
         display_title: track.display_title,
         title: track.title,
+        artists: if track.artists.is_empty() {
+            crate::catalog_browse::artist_names(track.artist.as_deref())
+        } else {
+            track.artists
+        },
         artist: track.artist,
         album_artist: track.album_artist,
         album: track.album,
@@ -260,10 +269,6 @@ fn normalize_sort_option(value: &str) -> &str {
     }
 }
 
-fn normalize_query(value: &str) -> String {
-    value.trim().to_lowercase()
-}
-
 fn normalize_type_filter(value: &str) -> String {
     value.trim().to_uppercase()
 }
@@ -272,8 +277,9 @@ fn compare_tracks(left: &SortableTrack, right: &SortableTrack, sort_option: &str
     match sort_option {
         "manual" => left.original_index.cmp(&right.original_index),
         "date-added" => right
-            .added_at_ms
-            .cmp(&left.added_at_ms)
+            .created_at_ms
+            .or(right.added_at_ms)
+            .cmp(&left.created_at_ms.or(left.added_at_ms))
             .then_with(|| left.original_index.cmp(&right.original_index)),
         "recent" => right
             .added_at_ms
@@ -298,7 +304,14 @@ fn matches_search(track: &SortableTrack, query: &str) -> bool {
         return true;
     }
 
-    let searchable_text = [
+    match &track.search_text {
+        Some(text) => text.contains(query),
+        None => build_search_text(track).contains(query),
+    }
+}
+
+pub(crate) fn build_search_text(track: &SortableTrack) -> String {
+    let fields = [
         track.display_title.as_deref(),
         track.title.as_deref(),
         track.artist.as_deref(),
@@ -309,15 +322,8 @@ fn matches_search(track: &SortableTrack, query: &str) -> bool {
         track.lyricist.as_deref(),
         track.comment.as_deref(),
         track.file_name.as_deref(),
-    ]
-    .into_iter()
-    .flatten()
-    .map(|value| value.trim().to_lowercase())
-    .filter(|value| !value.is_empty())
-    .collect::<Vec<String>>()
-    .join(" ");
-
-    searchable_text.contains(query)
+    ];
+    crate::catalog_browse::text_key(&fields.into_iter().flatten().collect::<Vec<_>>().join(" "))
 }
 
 fn matches_type_filter(track: &SortableTrack, type_filter: &str) -> bool {
@@ -406,8 +412,11 @@ mod pagination_tests {
         input.tracks[0].modified_at_ms = Some(300);
         input.tracks[1].added_at_ms = Some(200);
         input.tracks[1].modified_at_ms = Some(100);
+        input.tracks[0].created_at_ms = Some(500);
+        input.tracks[1].created_at_ms = Some(400);
         for (sort, expected) in [
-            ("date-added", vec!["track-1", "track-0", "track-2"]),
+            ("date-added", vec!["track-0", "track-1", "track-2"]),
+            ("recent", vec!["track-1", "track-0", "track-2"]),
             ("date-modified", vec!["track-0", "track-1", "track-2"]),
             ("manual", vec!["track-0", "track-1", "track-2"]),
         ] {

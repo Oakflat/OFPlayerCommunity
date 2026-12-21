@@ -1,30 +1,28 @@
 using OFPlayer.WinUI.Core;
 
 namespace OFPlayer_WinUI.Services;
+
 /// <summary>
 /// What the window says about a failure. The exception goes to the log with its context;
-/// the listener reads one plain sentence chosen by <see cref = "FailureReason"/>.
+/// the listener reads one plain sentence chosen by <see cref="FailureReason"/>.
 /// </summary>
 internal static class FailureText
 {
     public static event Action<FailureReport>? Reported;
+
     public static FailureReport Capture(Exception error, string context, bool notify = true)
     {
         var report = FailureReport.Create(error, context);
         PreviewLog.Write(report.Details);
         if (notify)
         {
-            try
-            {
-                Reported?.Invoke(report);
-            }
+            try { Reported?.Invoke(report); }
             catch (Exception presentationError)
             {
                 // Reporting must not replace the original failure with a UI/dispatcher error.
                 PreviewLog.Write(FailureReport.Create(presentationError, "Failure presentation").Details);
             }
         }
-
         return report;
     }
 
@@ -36,7 +34,11 @@ internal static class FailureText
     }
 
     public static string Reason(Exception error, string context) => Summary(Capture(error, context));
-    public static string Summary(FailureReport report) => Localization.Format("failure.withReference", ("reason", Localization.Get(report.ReasonKey)), ("reference", report.Reference));
+
+    public static string Summary(FailureReport report) => EngineeringDetails.Visible
+        ? Localization.Format("failure.withReference", ("reason", Localization.Get(report.ReasonKey)), ("reference", report.Reference))
+        : Localization.Get(report.ReasonKey);
+
     public static string Operation(FailureReport report)
     {
         var operation = report.Operation.ToLowerInvariant();

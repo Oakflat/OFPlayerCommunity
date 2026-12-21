@@ -1,11 +1,12 @@
 [package]
 name = "ofplayer-community-host"
-version = "0.0.0"
+version = "26.0.5"
 edition = "2021"
 license = "Apache-2.0"
 publish = false
 
 [dependencies]
+music-scraper = { path = "../music-scraper" }
 tokio = { version = "1", features = ["rt", "time", "net"] }
 ofplayer-community-core = { path = "../community-core" }
 serde = { version = "1", features = ["derive"] }

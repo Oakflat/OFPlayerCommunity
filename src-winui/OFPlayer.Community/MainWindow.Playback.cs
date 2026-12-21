@@ -46,7 +46,6 @@ public sealed partial class MainWindow
 
     private WindowsVideoBackend? video;
     private List<VideoRow> videos = [];
-    private ImmersiveOverlayView? immersive;
     private bool fullScreen;
     private DispatcherTimer? videoTimer;
     private DispatcherTimer? videoProgressTimer;
@@ -73,7 +72,7 @@ public sealed partial class MainWindow
             updatingVideoControls = false;
         }
 
-        _ = LoadVideos();
+        if (model.IsConnected) _ = LoadVideos();
 
         videoTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
         videoTimer.Tick += async (_, _) =>
@@ -276,25 +275,35 @@ public sealed partial class MainWindow
 
     async Task LoadVideos()
     {
-        var prefs = await model.CommunityCallAsync("preferences.load");
-        if (prefs.TryGetProperty("video", out var array) && array.ValueKind == JsonValueKind.Array)
+        if (!model.IsConnected) return;
+        try
         {
-            videos = array.EnumerateArray()
-                .Where(v => v.TryGetProperty("path", out var p) && p.ValueKind == JsonValueKind.String)
-                .Select(v => new VideoRow(
-                    v.GetProperty("path").GetString()!,
-                    v.TryGetProperty("position", out var pos) && pos.ValueKind == JsonValueKind.Number ? pos.GetDouble() : 0,
-                    v.TryGetProperty("duration", out var dur) && dur.ValueKind == JsonValueKind.Number ? dur.GetDouble() : 0))
-                .ToList();
+            var prefs = await model.CommunityCallAsync("preferences.load");
+            if (prefs.ValueKind == JsonValueKind.Object &&
+                prefs.TryGetProperty("video", out var array) &&
+                array.ValueKind == JsonValueKind.Array)
+            {
+                videos = array.EnumerateArray()
+                    .Where(v => v.ValueKind == JsonValueKind.Object && v.TryGetProperty("path", out var p) && p.ValueKind == JsonValueKind.String)
+                    .Select(v => new VideoRow(
+                        v.GetProperty("path").GetString()!,
+                        v.TryGetProperty("position", out var pos) && pos.ValueKind == JsonValueKind.Number ? pos.GetDouble() : 0,
+                        v.TryGetProperty("duration", out var dur) && dur.ValueKind == JsonValueKind.Number ? dur.GetDouble() : 0))
+                    .ToList();
+            }
+            RenderVideoList();
+            if (video is not null)
+                UpdateVideoControlsFromSnapshot(video.Snapshot);
         }
-        RenderVideoList();
-        if (video is not null)
-            UpdateVideoControlsFromSnapshot(video.Snapshot);
+        catch (Exception error)
+        {
+            PreviewLog.Write($"video list load skipped: {error.GetType().Name}: {error.Message}");
+        }
     }
 
     async Task SaveVideos()
     {
-        if (video is null)
+        if (video is null || !model.IsConnected)
             return;
         var state = video.Snapshot;
         if (!string.IsNullOrWhiteSpace(state.Path))
@@ -1256,103 +1265,24 @@ public sealed partial class MainWindow
     void VideoFullScreenClicked(object sender, RoutedEventArgs e)
     {
         fullScreen = !fullScreen;
-        AppWindow.SetPresenter(fullScreen ? AppWindowPresenterKind.FullScreen : AppWindowPresenterKind.Default);
         if (fullScreen)
         {
-            if (immersive is not null)
-                immersive.Visibility = Visibility.Collapsed;
+            if (immersiveOverlay is not null)
+                immersiveOverlay.Visibility = Visibility.Collapsed;
             VideoStageGrid.Children.Remove(VideoSurface);
             VideoSurface.AreTransportControlsEnabled = true;
             ImmersiveHost.Children.Add(VideoSurface);
             ImmersiveHost.Visibility = Visibility.Visible;
+            ApplyEdgeToEdgeFullScreen();
         }
         else
         {
             ImmersiveHost.Children.Remove(VideoSurface);
             VideoSurface.AreTransportControlsEnabled = false;
             VideoStageGrid.Children.Insert(0, VideoSurface);
-            ImmersiveHost.Visibility = Visibility.Collapsed;
+            if (immersiveOverlay is null)
+                ImmersiveHost.Visibility = Visibility.Collapsed;
+            RestoreNormalShellChrome();
         }
-    }
-
-    private ImmersiveOverlayView EnsureImmersiveOverlay()
-    {
-        if (immersive is not null)
-            return immersive;
-        immersive = new()
-        {
-            Visibility = Visibility.Collapsed
-        };
-        immersive.CloseRequested += (_, _) => CloseImmersive();
-        immersive.ToggleTaskbarRequested += async (_, _) =>
-        {
-            var nextMode = model.ImmersiveTaskbarHidden ? "show" : "hide";
-            await model.SetImmersiveTaskbarModeAsync(nextMode);
-        };
-        ImmersiveHost.Children.Add(immersive);
-        return immersive;
-    }
-
-    private async Task PreloadWebSurfacesAsync()
-    {
-        try
-        {
-            await Task.Delay(600);
-            if (closing)
-                return;
-            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
-            {
-                if (closing)
-                    return;
-                var overlay = EnsureImmersiveOverlay();
-                overlay.SetTaskbarHidden(model.ImmersiveTaskbarHidden);
-                overlay.Preload();
-                CapsuleWindow.Preload();
-                UpdateBackgroundPresentationState();
-            });
-        }
-        catch (Exception error)
-        {
-            PreviewLog.Write($"web surface preload failed: {error.GetType().Name}: {error.Message}");
-        }
-    }
-
-    private void ApplyImmersivePresenter()
-    {
-        if (fullScreen)
-            return;
-        var isImmersiveOpen = immersive is { Visibility: Visibility.Visible } && ImmersiveHost.Visibility == Visibility.Visible;
-        var targetKind = isImmersiveOpen && model.ImmersiveTaskbarHidden
-            ? AppWindowPresenterKind.FullScreen
-            : AppWindowPresenterKind.Default;
-        if (AppWindow.Presenter.Kind != targetKind)
-            AppWindow.SetPresenter(targetKind);
-    }
-
-    void ShowImmersive()
-    {
-        var overlay = EnsureImmersiveOverlay();
-        overlay.SetTaskbarHidden(model.ImmersiveTaskbarHidden);
-        overlay.Visibility = Visibility.Visible;
-        ImmersiveHost.Visibility = Visibility.Visible;
-        ApplyImmersivePresenter();
-        overlay.Start();
-        overlay.NotifyWebEnter();
-    }
-
-    void CloseImmersive()
-    {
-        if (fullScreen)
-        {
-            VideoFullScreenClicked(this, new());
-            return;
-        }
-
-        if (immersive is not null)
-            immersive.Visibility = Visibility.Collapsed;
-        ImmersiveHost.Visibility = Visibility.Collapsed;
-        immersive?.NotifyWebExit();
-        if (AppWindow.Presenter.Kind != AppWindowPresenterKind.Default)
-            AppWindow.SetPresenter(AppWindowPresenterKind.Default);
     }
 }

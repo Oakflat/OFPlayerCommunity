@@ -4,14 +4,17 @@ using Microsoft.UI.Xaml.Media;
 using Windows.Foundation;
 
 namespace OFPlayer_WinUI.Views;
+
 internal sealed record MusicIconContour(Point Start, bool Closed, IReadOnlyList<Point[]> Segments);
-/// <summary>Creates independent WinUI geometries from the shared SVG export.</summary>
+
+/// <summary>Creates independent WinUI geometries from the shared SVG exports: the music icons and the Settings icons.</summary>
 public static class MusicIconGeometryLoader
 {
     // The export draws every icon on a 20-unit artboard. PathIcon paints its data unscaled
     // from its top-left corner, so any other size has to scale the artboard itself.
     internal const double ArtboardSize = 20;
     private static readonly Dictionary<string, string> Payloads = LoadPayloads();
+
     public static IconElement CreatePathIcon(string key, double size = ArtboardSize)
     {
         try
@@ -22,24 +25,16 @@ public static class MusicIconGeometryLoader
                 if (size != ArtboardSize)
                 {
                     var scale = size / ArtboardSize;
-                    geometry.Transform = new ScaleTransform
-                    {
-                        ScaleX = scale,
-                        ScaleY = scale
-                    };
+                    geometry.Transform = new ScaleTransform { ScaleX = scale, ScaleY = scale };
                 }
 
-                return new PathIcon
-                {
-                    Data = geometry,
-                    Width = size,
-                    Height = size
-                };
+                return new PathIcon { Data = geometry, Width = size, Height = size };
             }
         }
         catch (Exception error)
         {
-            OFPlayer_WinUI.Services.PreviewLog.Write($"music icon failed ({key}): {error.GetType().Name}: {error.Message}");
+            OFPlayer_WinUI.Services.PreviewLog.Write(
+                $"music icon failed ({key}): {error.GetType().Name}: {error.Message}");
         }
 
         OFPlayer_WinUI.Services.PreviewLog.Write($"music icon missing: {key}");
@@ -48,18 +43,11 @@ public static class MusicIconGeometryLoader
 
     public static Geometry? BuildGeometry(string key)
     {
-        var geometry = new PathGeometry
-        {
-            FillRule = FillRule.Nonzero
-        };
+        var geometry = new PathGeometry { FillRule = FillRule.Nonzero };
+
         foreach (var contour in ReadContours(key))
         {
-            var figure = new PathFigure
-            {
-                IsClosed = contour.Closed,
-                IsFilled = true,
-                StartPoint = contour.Start
-            };
+            var figure = new PathFigure { IsClosed = contour.Closed, IsFilled = true, StartPoint = contour.Start };
             foreach (var segment in contour.Segments)
             {
                 if (segment.Length == 1)
@@ -70,7 +58,10 @@ public static class MusicIconGeometryLoader
 
                 for (var index = 0; index + 2 < segment.Length; index += 3)
                 {
-                    figure.Segments.Add(new BezierSegment { Point1 = segment[index], Point2 = segment[index + 1], Point3 = segment[index + 2], });
+                    figure.Segments.Add(new BezierSegment
+                    {
+                        Point1 = segment[index], Point2 = segment[index + 1], Point3 = segment[index + 2],
+                    });
                 }
             }
 
@@ -109,32 +100,41 @@ public static class MusicIconGeometryLoader
                 segments.Add(points);
             }
 
-            contours.Add(new MusicIconContour(ReadPoint(item.GetProperty("start")), item.TryGetProperty("closed", out var closed) && closed.GetBoolean(), segments));
+            contours.Add(new MusicIconContour(
+                ReadPoint(item.GetProperty("start")),
+                item.TryGetProperty("closed", out var closed) && closed.GetBoolean(),
+                segments));
         }
 
         return contours;
     }
 
-    private static Point ReadPoint(JsonElement point) => new(point[0].GetDouble(), point[1].GetDouble());
+    private static Point ReadPoint(JsonElement point) =>
+        new(point[0].GetDouble(), point[1].GetDouble());
+
     private static Dictionary<string, string> LoadPayloads()
     {
         var payloads = new Dictionary<string, string>();
-        var file = Path.Combine(AppContext.BaseDirectory, "Assets", "Icons", "MusicIcons.json");
-        try
+        foreach (var name in new[] { "MusicIcons.json", "SettingsIcons.json" })
         {
-            using var document = JsonDocument.Parse(File.ReadAllText(file));
-            foreach (var icon in document.RootElement.GetProperty("icons").EnumerateArray())
+            var file = Path.Combine(AppContext.BaseDirectory, "Assets", "Icons", name);
+            try
             {
-                var key = icon.GetProperty("key").GetString();
-                if (!string.IsNullOrEmpty(key))
+                using var document = JsonDocument.Parse(File.ReadAllText(file));
+                foreach (var icon in document.RootElement.GetProperty("icons").EnumerateArray())
                 {
-                    payloads[key] = icon.GetRawText();
+                    var key = icon.GetProperty("key").GetString();
+                    if (!string.IsNullOrEmpty(key))
+                    {
+                        payloads[key] = icon.GetRawText();
+                    }
                 }
             }
-        }
-        catch (Exception error)
-        {
-            OFPlayer_WinUI.Services.PreviewLog.Write($"music icon payload failed: {error.GetType().Name}: {error.Message}");
+            catch (Exception error)
+            {
+                OFPlayer_WinUI.Services.PreviewLog.Write(
+                    $"icon payload failed ({name}): {error.GetType().Name}: {error.Message}");
+            }
         }
 
         return payloads;

@@ -2,7 +2,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using OFPlayer.WinUI.Core.Input;
 
-namespace OFPlayer.Community.Services;
+namespace OFPlayer_WinUI.Services;
 
 /// <summary>
 /// Bounds the initial native picker window without resetting its folder history.
@@ -25,7 +25,7 @@ internal sealed class FilePickerWindowScope : IDisposable
         // the native dialog directly owned by the HWND passed to the picker.
         // OUTOFCONTEXT delivers callbacks on this UI thread's message loop.
         hook = SetWinEventHook(ObjectShow, ObjectShow, 0, callback, 0, 0, 0);
-        if (hook == 0) System.Diagnostics.Trace.WriteLine($"file picker bounds: hook unavailable ({Marshal.GetLastWin32Error()})");
+        if (hook == 0) PreviewLog.Write($"file picker bounds: hook unavailable ({Marshal.GetLastWin32Error()})");
     }
 
     private void OnWindowShown(nint eventHook, uint eventType, nint window, int objectId,
@@ -55,20 +55,20 @@ internal sealed class FilePickerWindowScope : IDisposable
             if (maximized) ShowWindowAsync(window, 9); // SW_RESTORE, including a broker thread
             var applied = SetWindowPos(window, 0, bounds.X, bounds.Y, bounds.Width, bounds.Height,
                 0x0004 | 0x0010 | 0x0200 | 0x4000); // NOZORDER | NOACTIVATE | NOOWNERZORDER | ASYNCWINDOWPOS
-            System.Diagnostics.Trace.WriteLine($"file picker bounds: {currentRect.Bounds.Width}x{currentRect.Bounds.Height} -> "
+            PreviewLog.Write($"file picker bounds: {currentRect.Bounds.Width}x{currentRect.Bounds.Height} -> "
                 + $"{bounds.Width}x{bounds.Height}; dpi={dpi}; requested={applied}");
         }
         catch (Exception error)
         {
             // A failed placement must not break file selection or escape into User32.
-            System.Diagnostics.Trace.WriteLine($"file picker bounds failed: {error.GetType().Name}");
+            PreviewLog.Write($"file picker bounds failed: {error.GetType().Name}");
         }
     }
 
     public void Dispose()
     {
         if (hook == 0) return;
-        if (!handled) System.Diagnostics.Trace.WriteLine("file picker bounds: native picker window was not observed");
+        if (!handled) PreviewLog.Write("file picker bounds: native picker window was not observed");
         UnhookWinEvent(hook);
         hook = 0;
         GC.KeepAlive(callback);

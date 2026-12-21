@@ -14,7 +14,7 @@ internal sealed class CommunityHost : IAsyncDisposable
     private Process? process;
     private Task? reader, errors;
     private long nextId;
-    public string DataRoot { get; } = ResolveDataRoot();
+    public string DataRoot { get; } = OFPlayer_WinUI.Services.ApplicationDataPaths.Root;
     public bool IsFixture
     {
         get
@@ -25,21 +25,6 @@ internal sealed class CommunityHost : IAsyncDisposable
             return false;
 #endif
         }
-    }
-    private static string ResolveDataRoot()
-    {
-#if DEBUG
-        var fixture = Environment.GetEnvironmentVariable("OFPLAYER_COMMUNITY_FIXTURE_ROOT");
-        if (!string.IsNullOrWhiteSpace(fixture))
-        {
-            var full = Path.GetFullPath(fixture);
-            var parent = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "ofplayer-community-fixtures")) + Path.DirectorySeparatorChar;
-            if (!full.StartsWith(parent, StringComparison.OrdinalIgnoreCase) || !File.Exists(Path.Combine(full, ".community-fixture")))
-                throw new InvalidOperationException("Development fixture root must be a marked directory inside the temporary fixture workspace.");
-            return full;
-        }
-#endif
-        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ofplayer-community");
     }
     public event Action<JsonObject>? PlaybackChanged;
     public event Action<string>? Disconnected;
@@ -68,7 +53,7 @@ internal sealed class CommunityHost : IAsyncDisposable
     }
     public async Task MigrateLegacyAsync()
     {
-        if (IsFixture) return;
+        if (IsFixture || OFPlayer_WinUI.Services.ApplicationDataPaths.HasExplicitOverride) return;
         if (Directory.Exists(DataRoot)) return;
         var source = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ofplayer");
         if (!File.Exists(Path.Combine(source, "ofplayer-desktop.sqlite3"))) return;

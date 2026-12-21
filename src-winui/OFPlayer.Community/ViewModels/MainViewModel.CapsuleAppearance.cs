@@ -2,10 +2,12 @@ using System.Text.Json;
 using OFPlayer.WinUI.Core.Playback;
 
 namespace OFPlayer_WinUI.ViewModels;
+
 /// <summary>Lyric capsule look, edited in Settings and pushed live to the capsule page.</summary>
 public sealed partial class MainViewModel
 {
     private CancellationTokenSource? capsuleAppearanceSave;
+
     public CapsuleAppearance CapsuleAppearance { get; private set; } = CapsuleAppearance.Default;
 
     /// <summary>
@@ -15,10 +17,10 @@ public sealed partial class MainViewModel
     public async Task SetCapsuleAppearanceAsync(CapsuleAppearance value)
     {
         value = value.Normalize();
-        if (value == CapsuleAppearance)
-            return;
+        if (value == CapsuleAppearance) return;
         CapsuleAppearance = value;
         RaisePropertyChanged(nameof(CapsuleAppearance));
+
         capsuleAppearanceSave?.Cancel();
         var save = capsuleAppearanceSave = new CancellationTokenSource();
         try
@@ -28,7 +30,7 @@ public sealed partial class MainViewModel
         }
         catch (OperationCanceledException)
         {
-        // A newer change supersedes this write.
+            // A newer change supersedes this write.
         }
     }
 

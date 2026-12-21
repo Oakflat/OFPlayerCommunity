@@ -17,16 +17,30 @@
             <ResourceDictionary.ThemeDictionaries>
                 <ResourceDictionary x:Key="Default">
                     <SolidColorBrush x:Key="OFPlayerSurfaceBrush" Color="#0FFFFFFF"/>
-                    <SolidColorBrush x:Key="OFPlayerContentSurfaceBrush" Color="#202020"/>
-                    <SolidColorBrush x:Key="OFPlayerSheetSurfaceBrush" Color="#202020"/>
-                    <AcrylicBrush x:Key="OFPlayerPlaybackSurfaceBrush" TintColor="#202020" TintOpacity="0.38" TintLuminosityOpacity="0.54" FallbackColor="#202020"/>
-                    <SolidColorBrush x:Key="OFPlayerChromeSurfaceBrush" Color="#E6202020"/>
-                    <LinearGradientBrush x:Key="OFPlayerBadgeBackgroundBrush" StartPoint="0,0" EndPoint="1,1">
-                        <GradientStop Color="#333B82F6" Offset="0"/>
-                        <GradientStop Color="#2260A5FA" Offset="1"/>
-                    </LinearGradientBrush>
-                    <SolidColorBrush x:Key="OFPlayerBadgeBorderBrush" Color="#4D60A5FA"/>
-                    <SolidColorBrush x:Key="OFPlayerBadgeForegroundBrush" Color="#93C5FD"/>
+                    <SolidColorBrush x:Key="OFPlayerContentSurfaceBrush" Color="#1E2024"/>
+                    <SolidColorBrush x:Key="OFPlayerSheetSurfaceBrush" Color="#1E2024"/>
+                    <AcrylicBrush x:Key="OFPlayerPlaybackSurfaceBrush" TintColor="#1C1E22" TintOpacity="0.42" TintLuminosityOpacity="0.60" FallbackColor="#1E2024"/>
+                    <SolidColorBrush x:Key="OFPlayerChromeSurfaceBrush" Color="#E61E2024"/>
+                    <SolidColorBrush x:Key="OFPlayerCardSurfaceBrush" Color="#99282B31"/>
+                    <SolidColorBrush x:Key="OFPlayerCardBorderBrush" Color="#1EFFFFFF"/>
+                    <SolidColorBrush x:Key="ExpanderHeaderBackground" Color="#99282B31"/>
+                    <SolidColorBrush x:Key="ExpanderHeaderBorderBrush" Color="#1EFFFFFF"/>
+                    <SolidColorBrush x:Key="ExpanderContentBackground" Color="#8822252B"/>
+                    <SolidColorBrush x:Key="ExpanderContentBorderBrush" Color="#1EFFFFFF"/>
+                    <!-- Community edition nameplate: restrained anodized mineral-jade tones, zero glow and zero gradient. -->
+                    <SolidColorBrush x:Key="OFPlayerCommunityBadgeBackgroundBrush" Color="#24344C44"/>
+                    <SolidColorBrush x:Key="OFPlayerCommunityBadgeBorderBrush" Color="#4A6FA391"/>
+                    <SolidColorBrush x:Key="OFPlayerCommunityBadgeMarkBrush" Color="#7EC4AA"/>
+                    <SolidColorBrush x:Key="OFPlayerCommunityBadgeForegroundBrush" Color="#D2EDE2"/>
+                    <SolidColorBrush x:Key="OFPlayerCommunityBadgeDividerBrush" Color="#387EC4AA"/>
+                    <SolidColorBrush x:Key="OFPlayerCommunityBadgeSubtleBrush" Color="#99BCE0D2"/>
+                    <!-- Seasonal Christmas theme ("Warm Winter Pine"): restrained pine, antique gold and berry accents. -->
+                    <SolidColorBrush x:Key="OFPlayerChristmasPineBrush" Color="#6FA88A"/>
+                    <SolidColorBrush x:Key="OFPlayerChristmasGoldBrush" Color="#E4BA66"/>
+                    <SolidColorBrush x:Key="OFPlayerChristmasBerryBrush" Color="#D66B60"/>
+                    <SolidColorBrush x:Key="OFPlayerChristmasBadgeBackgroundBrush" Color="#246FA88A"/>
+                    <SolidColorBrush x:Key="OFPlayerChristmasBadgeBorderBrush" Color="#486FA88A"/>
+                    <SolidColorBrush x:Key="OFPlayerChristmasHairlineBrush" Color="#48B8DCFA"/>
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="Light">
                     <SolidColorBrush x:Key="OFPlayerSurfaceBrush" Color="#66FFFFFF"/>
@@ -34,12 +48,25 @@
                     <SolidColorBrush x:Key="OFPlayerSheetSurfaceBrush" Color="#FAFAFA"/>
                     <AcrylicBrush x:Key="OFPlayerPlaybackSurfaceBrush" TintColor="#FAFAFA" TintOpacity="0.38" TintLuminosityOpacity="0.54" FallbackColor="#FAFAFA"/>
                     <SolidColorBrush x:Key="OFPlayerChromeSurfaceBrush" Color="#EDFAFAFA"/>
-                    <LinearGradientBrush x:Key="OFPlayerBadgeBackgroundBrush" StartPoint="0,0" EndPoint="1,1">
-                        <GradientStop Color="#242563EB" Offset="0"/>
-                        <GradientStop Color="#143B82F6" Offset="1"/>
-                    </LinearGradientBrush>
-                    <SolidColorBrush x:Key="OFPlayerBadgeBorderBrush" Color="#382563EB"/>
-                    <SolidColorBrush x:Key="OFPlayerBadgeForegroundBrush" Color="#1D4ED8"/>
+                    <SolidColorBrush x:Key="OFPlayerCardSurfaceBrush" Color="#B3FFFFFF"/>
+                    <SolidColorBrush x:Key="OFPlayerCardBorderBrush" Color="#14000000"/>
+                    <SolidColorBrush x:Key="ExpanderHeaderBackground" Color="#B3FFFFFF"/>
+                    <SolidColorBrush x:Key="ExpanderHeaderBorderBrush" Color="#14000000"/>
+                    <SolidColorBrush x:Key="ExpanderContentBackground" Color="#99FFFFFF"/>
+                    <SolidColorBrush x:Key="ExpanderContentBorderBrush" Color="#14000000"/>
+                    <!-- Community edition nameplate (Light): clean mineral-sage matte plaque with crisp architectural hairline. -->
+                    <SolidColorBrush x:Key="OFPlayerCommunityBadgeBackgroundBrush" Color="#16245F4C"/>
+                    <SolidColorBrush x:Key="OFPlayerCommunityBadgeBorderBrush" Color="#3D276652"/>
+                    <SolidColorBrush x:Key="OFPlayerCommunityBadgeMarkBrush" Color="#1E6B53"/>
+                    <SolidColorBrush x:Key="OFPlayerCommunityBadgeForegroundBrush" Color="#184C3C"/>
+                    <SolidColorBrush x:Key="OFPlayerCommunityBadgeDividerBrush" Color="#33276652"/>
+                    <SolidColorBrush x:Key="OFPlayerCommunityBadgeSubtleBrush" Color="#99184C3C"/>
+                    <SolidColorBrush x:Key="OFPlayerChristmasPineBrush" Color="#2E5E4E"/>
+                    <SolidColorBrush x:Key="OFPlayerChristmasGoldBrush" Color="#A67822"/>
+                    <SolidColorBrush x:Key="OFPlayerChristmasBerryBrush" Color="#B8453B"/>
+                    <SolidColorBrush x:Key="OFPlayerChristmasBadgeBackgroundBrush" Color="#162E5E4E"/>
+                    <SolidColorBrush x:Key="OFPlayerChristmasBadgeBorderBrush" Color="#382E5E4E"/>
+                    <SolidColorBrush x:Key="OFPlayerChristmasHairlineBrush" Color="#5982B3DF"/>
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="HighContrast">
                     <SolidColorBrush x:Key="OFPlayerSurfaceBrush" Color="{ThemeResource SystemColorWindowColor}"/>
@@ -47,9 +74,24 @@
                     <SolidColorBrush x:Key="OFPlayerSheetSurfaceBrush" Color="{ThemeResource SystemColorWindowColor}"/>
                     <SolidColorBrush x:Key="OFPlayerPlaybackSurfaceBrush" Color="{ThemeResource SystemColorWindowColor}"/>
                     <SolidColorBrush x:Key="OFPlayerChromeSurfaceBrush" Color="{ThemeResource SystemColorWindowColor}"/>
-                    <SolidColorBrush x:Key="OFPlayerBadgeBackgroundBrush" Color="{ThemeResource SystemColorWindowColor}"/>
-                    <SolidColorBrush x:Key="OFPlayerBadgeBorderBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
-                    <SolidColorBrush x:Key="OFPlayerBadgeForegroundBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+                    <SolidColorBrush x:Key="OFPlayerCardSurfaceBrush" Color="{ThemeResource SystemColorWindowColor}"/>
+                    <SolidColorBrush x:Key="OFPlayerCardBorderBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+                    <SolidColorBrush x:Key="ExpanderHeaderBackground" Color="{ThemeResource SystemColorButtonFaceColor}"/>
+                    <SolidColorBrush x:Key="ExpanderHeaderBorderBrush" Color="{ThemeResource SystemColorButtonTextColor}"/>
+                    <SolidColorBrush x:Key="ExpanderContentBackground" Color="{ThemeResource SystemColorWindowColor}"/>
+                    <SolidColorBrush x:Key="ExpanderContentBorderBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+                    <SolidColorBrush x:Key="OFPlayerCommunityBadgeBackgroundBrush" Color="{ThemeResource SystemColorWindowColor}"/>
+                    <SolidColorBrush x:Key="OFPlayerCommunityBadgeBorderBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+                    <SolidColorBrush x:Key="OFPlayerCommunityBadgeMarkBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+                    <SolidColorBrush x:Key="OFPlayerCommunityBadgeForegroundBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+                    <SolidColorBrush x:Key="OFPlayerCommunityBadgeDividerBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+                    <SolidColorBrush x:Key="OFPlayerCommunityBadgeSubtleBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+                    <SolidColorBrush x:Key="OFPlayerChristmasPineBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+                    <SolidColorBrush x:Key="OFPlayerChristmasGoldBrush" Color="{ThemeResource SystemColorHighlightColor}"/>
+                    <SolidColorBrush x:Key="OFPlayerChristmasBerryBrush" Color="{ThemeResource SystemColorHighlightColor}"/>
+                    <SolidColorBrush x:Key="OFPlayerChristmasBadgeBackgroundBrush" Color="{ThemeResource SystemColorWindowColor}"/>
+                    <SolidColorBrush x:Key="OFPlayerChristmasBadgeBorderBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+                    <SolidColorBrush x:Key="OFPlayerChristmasHairlineBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
                 </ResourceDictionary>
             </ResourceDictionary.ThemeDictionaries>
             <FontFamily x:Key="ContentControlThemeFontFamily">Microsoft YaHei UI</FontFamily>

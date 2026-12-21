@@ -26,7 +26,7 @@ def main():
    assert rows['totalCount']==3,rows
    ids=rows['trackIds']
    for i,tid in enumerate(ids):
-    h.call('desktop_catalog_update_track',{'trackId':tid,'patch':{'album':'Album A' if i<2 else 'Album B','artist':'Artist','title':'Song '+str(i)}})
+    h.call('desktop_catalog_update_track',{'trackId':tid,'patch':{'album':'Album A' if i<2 else 'Album B','artist':'Artist','title':'Song '+str(i),'year':2020+i}})
    groups=h.call('desktop_catalog_group_summary',{'activeLibrary':lib,'groupKind':'album'})
    assert len(groups['groups'])==2,groups
    gquery={**query,'groupKind':'album','groupKey':'Album A'}
@@ -34,8 +34,37 @@ def main():
    assert group['totalCount']==2,group
    assert all(row['album']=='Album A' for row in group['rows']),group
    passed.append('Album/artist browsing, search, sort and mainline row metadata')
+   revision=h.call('desktop_catalog_load_structure',{'includeRevision':True})['catalogRevision']
+   years=h.call('desktop_catalog_album_year_summary',{'activeLibrary':lib})
+   albums={row['label']:row for row in years['groups']}
+   assert years['catalogRevision']==revision and years['libraryId']==lib,years
+   assert albums['Album A']['trackCount']==2 and albums['Album A']['years']==[2020,2021],years
+   assert {facet['year']:facet['count'] for facet in years['yearFacets']}=={2020:1,2021:1,2022:1},years
+   overview=h.call('library_get_stored_metadata_overview',{'activeLibrary':lib})
+   assert overview['catalogRevision']==revision and overview['totalTrackCount']==3,overview
+   assert {'key':'wav','count':3} in overview['formats'],overview
+   passed.append('Album-year facets retain complete album groups and audio metadata counts the browsed library')
+   providers=h.call('scraper_list_providers')
+   config=h.call('scraper_get_config')
+   configured={row['id']:row for row in config['providers']}
+   assert config['proxy']['mode']=='system' and config['enabled'],config
+   assert configured['music-brainz']['enabled'] and all(
+    isinstance(configured[row['id']]['enabled'],bool) and
+    configured[row['id']]['priority']==row['defaultPriority'] for row in providers),config
+   passed.append('Scraper settings can render configured provider states, priorities and proxy mode')
    paths=h.call('desktop_catalog_local_paths',{'trackIds':ids})
    assert len(paths)==3 and Path(paths[0]['path']).is_file(),paths
+   path_ids={Path(row['path']).name:row['id'] for row in paths}
+   m3u=media/'Imported playlist.m3u8'
+   m3u.write_text('#EXTM3U\nc.wav\na.wav\nb.wav\n',encoding='utf-8-sig')
+   imported=h.call('desktop_playlist_import_m3u',{'libraryId':lib,'path':str(m3u)})
+   imported_playlist=imported['playlist']
+   assert imported_playlist['name']==m3u.stem and imported_playlist['trackCount']==3,imported
+   assert not imported['importedTracks'] and imported['skippedCount']==0,imported
+   saved_order=h.call('desktop_catalog_query_collection_tracks',{
+    **query,'activeCollectionRef':'playlist:'+imported_playlist['id'],'sortOption':'manual'})
+   assert saved_order['trackIds']==[path_ids[name] for name in ('c.wav','a.wav','b.wav')],saved_order
+   passed.append('UTF-8 BOM M3U8 import preserves playlist order and reuses indexed files')
    h.call('desktop_track_set_favorite',{'trackId':ids[0],'isFavorite':True})
    favorites=h.call('desktop_catalog_query_collection_tracks',{**query,'activeCollectionRef':'view:all-favorites'})
    assert favorites['totalCount']==1,favorites
@@ -55,6 +84,7 @@ def main():
    empty=h.call('desktop_catalog_query_collection_tracks',{**query,'activeLibrary':second_lib,'activeCollectionRef':'playlist:'+second_system})
    assert empty['totalCount']==0,empty
    assert h.call('desktop_catalog_query_collection_tracks',query)['totalCount']==3
+   assert h.call('library_get_stored_metadata_overview',{'activeLibrary':second_lib})['totalTrackCount']==0
    h.call('desktop_library_reorder',{'orderedLibraryIds':[second_lib,lib]})
    h.call('desktop_library_rename',{'libraryId':second_lib,'name':'Renamed library'})
    for _ in range(2):
@@ -64,6 +94,14 @@ def main():
    passed.append('Lightweight sidebar metadata, real system-playlist IDs and isolated multi-library navigation')
    h.call('playback_session_set_queue',{'trackIds':ids})
    snap=h.call('playback_session_snapshot')
+   audio=h.call('playback_get_audio_engine')
+   assert {'default','wasapi-shared'} <= {row['id'] for row in audio['engines'] if row['available']},audio
+   assert audio['preferredEngine'] in {row['id'] for row in audio['engines']},audio
+   metadata=h.call('playback_session_queue_track_metadata',{'trackIds':snap['queueTrackIds']})
+   assert [row['id'] for row in metadata]==ids,metadata
+   assert [row['title'] for row in metadata]==['Song 0','Song 1','Song 2'],metadata
+   assert all(row['durationMs']==2000 for row in metadata),metadata
+   passed.append('Audio output settings and Up Next use live engine and queue metadata')
    edited=h.call('playback_session_edit_queue',{'action':'remove','trackIds':[ids[-1]],'expectedQueueRevision':snap['queueRevision'],'expectedTrackId':snap['currentTrackId']})
    assert ids[-1] not in edited['session']['queueTrackIds'],edited
    rejected=h.response(h.send('playback_session_edit_queue',{'action':'append','trackIds':[ids[-1]],'expectedQueueRevision':snap['queueRevision'],'expectedTrackId':snap['currentTrackId']}))

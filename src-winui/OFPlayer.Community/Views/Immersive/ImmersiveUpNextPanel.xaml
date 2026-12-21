@@ -1,0 +1,432 @@
+<UserControl
+    x:Class="OFPlayer_WinUI.Views.Immersive.ImmersiveUpNextPanel"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Background="Transparent"
+    PreviewKeyDown="OnPanelPreviewKeyDown">
+
+    <UserControl.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Default">
+                    <AcrylicBrush
+                        x:Key="UpNextCardBackdropBrush"
+                        FallbackColor="#DC1C1F26"
+                        TintColor="#1E2128"
+                        TintLuminosityOpacity="0.54"
+                        TintOpacity="0.22" />
+                    <SolidColorBrush x:Key="UpNextCardRimBrush" Color="#29FFFFFF" />
+                    <SolidColorBrush x:Key="UpNextInkPrimaryBrush" Color="#FFF2F4F8" />
+                    <SolidColorBrush x:Key="UpNextInkSecondaryBrush" Color="#B0EDF0F7" />
+                    <SolidColorBrush x:Key="UpNextInkMutedBrush" Color="#8CEDF0F7" />
+                    <SolidColorBrush x:Key="UpNextInkHeadingBrush" Color="#CCEDF0F7" />
+                    <SolidColorBrush x:Key="UpNextAccentBrush" Color="#FF60CDFF" />
+                    <SolidColorBrush x:Key="UpNextFieldBgBrush" Color="#14FFFFFF" />
+                    <SolidColorBrush x:Key="UpNextFieldBorderBrush" Color="#24FFFFFF" />
+                    <SolidColorBrush x:Key="UpNextTrackBgBrush" Color="#14FFFFFF" />
+                    <SolidColorBrush x:Key="UpNextTrackBorderBrush" Color="#14FFFFFF" />
+                    <SolidColorBrush x:Key="UpNextDividerBrush" Color="#1EFFFFFF" />
+                    <SolidColorBrush x:Key="UpNextKeycapBgBrush" Color="#1CFFFFFF" />
+                    <SolidColorBrush x:Key="UpNextKeycapBorderBrush" Color="#26FFFFFF" />
+                    <SolidColorBrush x:Key="UpNextKeycapFgBrush" Color="#E0F2F4F8" />
+                    <SolidColorBrush x:Key="UpNextButtonBgBrush" Color="#1AFFFFFF" />
+                    <SolidColorBrush x:Key="UpNextButtonBorderBrush" Color="#26FFFFFF" />
+                    <SolidColorBrush x:Key="UpNextIconBtnBgBrush" Color="#1CFFFFFF" />
+                    <SolidColorBrush x:Key="UpNextIconBtnFgBrush" Color="#E0F2F4F8" />
+                    <SolidColorBrush x:Key="UpNextEmptyBadgeBgBrush" Color="#16FFFFFF" />
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Light">
+                    <AcrylicBrush
+                        x:Key="UpNextCardBackdropBrush"
+                        FallbackColor="#D6F2F4F8"
+                        TintColor="#FFFFFF"
+                        TintLuminosityOpacity="0.54"
+                        TintOpacity="0.08" />
+                    <SolidColorBrush x:Key="UpNextCardRimBrush" Color="#59FFFFFF" />
+                    <SolidColorBrush x:Key="UpNextInkPrimaryBrush" Color="#FF121418" />
+                    <SolidColorBrush x:Key="UpNextInkSecondaryBrush" Color="#B314161A" />
+                    <SolidColorBrush x:Key="UpNextInkMutedBrush" Color="#8C14161A" />
+                    <SolidColorBrush x:Key="UpNextInkHeadingBrush" Color="#CC14161A" />
+                    <SolidColorBrush x:Key="UpNextAccentBrush" Color="#FF005FB8" />
+                    <SolidColorBrush x:Key="UpNextFieldBgBrush" Color="#38FFFFFF" />
+                    <SolidColorBrush x:Key="UpNextFieldBorderBrush" Color="#22000000" />
+                    <SolidColorBrush x:Key="UpNextTrackBgBrush" Color="#14000000" />
+                    <SolidColorBrush x:Key="UpNextTrackBorderBrush" Color="#0F000000" />
+                    <SolidColorBrush x:Key="UpNextDividerBrush" Color="#1A000000" />
+                    <SolidColorBrush x:Key="UpNextKeycapBgBrush" Color="#4AFFFFFF" />
+                    <SolidColorBrush x:Key="UpNextKeycapBorderBrush" Color="#24000000" />
+                    <SolidColorBrush x:Key="UpNextKeycapFgBrush" Color="#E014161A" />
+                    <SolidColorBrush x:Key="UpNextButtonBgBrush" Color="#42FFFFFF" />
+                    <SolidColorBrush x:Key="UpNextButtonBorderBrush" Color="#22000000" />
+                    <SolidColorBrush x:Key="UpNextIconBtnBgBrush" Color="#18000000" />
+                    <SolidColorBrush x:Key="UpNextIconBtnFgBrush" Color="#D914161A" />
+                    <SolidColorBrush x:Key="UpNextEmptyBadgeBgBrush" Color="#14000000" />
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
+
+            <FontFamily x:Key="UpNextTextFont">Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI, Microsoft YaHei</FontFamily>
+            <FontFamily x:Key="UpNextGlyphFont">Segoe Fluent Icons, Segoe MDL2 Assets</FontFamily>
+
+            <Style x:Key="UpNextPillButtonStyle" TargetType="Button">
+                <Setter Property="Padding" Value="10,0" />
+                <Setter Property="MinWidth" Value="0" />
+                <Setter Property="MinHeight" Value="0" />
+                <Setter Property="Height" Value="24" />
+                <Setter Property="BorderThickness" Value="0" />
+                <Setter Property="CornerRadius" Value="5" />
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="Foreground" Value="{ThemeResource UpNextInkSecondaryBrush}" />
+                <Setter Property="FontFamily" Value="{StaticResource UpNextTextFont}" />
+                <Setter Property="FontSize" Value="12" />
+                <Setter Property="FontWeight" Value="Medium" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <Border
+                                Padding="{TemplateBinding Padding}"
+                                Background="{TemplateBinding Background}"
+                                CornerRadius="{TemplateBinding CornerRadius}">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" Content="{TemplateBinding Content}" />
+                            </Border>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <Style x:Key="UpNextIconButtonStyle" TargetType="Button">
+                <Setter Property="Padding" Value="0" />
+                <Setter Property="MinWidth" Value="0" />
+                <Setter Property="MinHeight" Value="0" />
+                <Setter Property="BorderThickness" Value="0" />
+                <Setter Property="Background" Value="{ThemeResource UpNextIconBtnBgBrush}" />
+                <Setter Property="Foreground" Value="{ThemeResource UpNextIconBtnFgBrush}" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <Border Background="{TemplateBinding Background}" CornerRadius="{TemplateBinding CornerRadius}">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" Content="{TemplateBinding Content}" />
+                            </Border>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+        </ResourceDictionary>
+    </UserControl.Resources>
+
+    <!-- Windows 11 Thin Acrylic glass card matching the main shell outer chrome in both Light and Dark themes -->
+    <Border
+        x:Name="CardSurface"
+        Background="{ThemeResource UpNextCardBackdropBrush}"
+        BorderBrush="{ThemeResource UpNextCardRimBrush}"
+        BorderThickness="1"
+        CornerRadius="14"
+        Translation="0,0,32">
+        <Border.Shadow>
+            <ThemeShadow x:Name="CardShadow" />
+        </Border.Shadow>
+
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+                <RowDefinition Height="34" />
+            </Grid.RowDefinitions>
+
+            <!-- Search bar + Fluent segmented scope switcher -->
+            <Border
+                x:Name="SearchFieldBorder"
+                Grid.Row="0"
+                Height="38"
+                Margin="10,10,10,0"
+                Padding="11,0,4,0"
+                Background="{ThemeResource UpNextFieldBgBrush}"
+                BorderBrush="{ThemeResource UpNextFieldBorderBrush}"
+                BorderThickness="1"
+                CornerRadius="8">
+                <Grid ColumnSpacing="8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <FontIcon
+                        Grid.Column="0"
+                        VerticalAlignment="Center"
+                        FontFamily="{StaticResource UpNextGlyphFont}"
+                        FontSize="13.5"
+                        Foreground="{ThemeResource UpNextInkSecondaryBrush}"
+                        Glyph="&#xE721;"
+                        IsTextScaleFactorEnabled="False" />
+
+                    <TextBox
+                        x:Name="SearchBox"
+                        Grid.Column="1"
+                        MinHeight="0"
+                        Padding="4,5,4,5"
+                        VerticalAlignment="Center"
+                        VerticalContentAlignment="Center"
+                        Background="Transparent"
+                        BorderThickness="0"
+                        FontFamily="{StaticResource UpNextTextFont}"
+                        FontSize="13"
+                        Foreground="{ThemeResource UpNextInkPrimaryBrush}"
+                        GotFocus="OnSearchBoxGotFocus"
+                        IsSpellCheckEnabled="False"
+                        IsTextScaleFactorEnabled="False"
+                        LostFocus="OnSearchBoxLostFocus"
+                        PlaceholderForeground="{ThemeResource UpNextInkMutedBrush}"
+                        TextChanged="OnSearchBoxTextChanged">
+                        <TextBox.Resources>
+                            <SolidColorBrush x:Key="TextControlBackground" Color="Transparent" />
+                            <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="Transparent" />
+                            <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="Transparent" />
+                            <SolidColorBrush x:Key="TextControlBorderBrush" Color="Transparent" />
+                            <SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="Transparent" />
+                            <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="Transparent" />
+                        </TextBox.Resources>
+                    </TextBox>
+
+                    <Button
+                        x:Name="ClearButton"
+                        Grid.Column="2"
+                        Width="22"
+                        Height="22"
+                        CornerRadius="11"
+                        Style="{StaticResource UpNextIconButtonStyle}"
+                        Visibility="Collapsed"
+                        Click="OnClearClicked">
+                        <FontIcon
+                            FontFamily="{StaticResource UpNextGlyphFont}"
+                            FontSize="9.5"
+                            Glyph="&#xE711;"
+                            IsTextScaleFactorEnabled="False" />
+                    </Button>
+
+                    <Border
+                        Grid.Column="3"
+                        Padding="2"
+                        VerticalAlignment="Center"
+                        Background="{ThemeResource UpNextTrackBgBrush}"
+                        BorderBrush="{ThemeResource UpNextTrackBorderBrush}"
+                        BorderThickness="1"
+                        CornerRadius="7">
+                        <StackPanel Orientation="Horizontal" Spacing="2">
+                            <Button
+                                x:Name="ScopeQueueButton"
+                                Style="{StaticResource UpNextPillButtonStyle}"
+                                Click="OnScopeQueueClicked" />
+                            <Button
+                                x:Name="ScopeLibraryButton"
+                                Style="{StaticResource UpNextPillButtonStyle}"
+                                Click="OnScopeLibraryClicked" />
+                        </StackPanel>
+                    </Border>
+                </Grid>
+            </Border>
+
+            <!-- Section heading -->
+            <Grid Grid.Row="1" Padding="14,10,14,4">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock
+                    x:Name="HeadingText"
+                    Grid.Column="0"
+                    FontFamily="{StaticResource UpNextTextFont}"
+                    FontSize="11.5"
+                    FontWeight="SemiBold"
+                    Foreground="{ThemeResource UpNextInkHeadingBrush}"
+                    IsTextScaleFactorEnabled="False" />
+                <TextBlock
+                    x:Name="HeadingAsideText"
+                    Grid.Column="1"
+                    FontFamily="{StaticResource UpNextTextFont}"
+                    FontSize="11.5"
+                    Foreground="{ThemeResource UpNextInkSecondaryBrush}"
+                    IsTextScaleFactorEnabled="False"
+                    Typography.NumeralAlignment="Tabular" />
+            </Grid>
+
+            <!-- Virtualized scrollable results / empty / idle notes -->
+            <ScrollViewer
+                x:Name="RowsScroller"
+                Grid.Row="2"
+                Padding="8,2,8,8"
+                HorizontalScrollBarVisibility="Disabled"
+                VerticalScrollBarVisibility="Auto">
+                <StackPanel Spacing="2">
+                    <ItemsRepeater
+                        x:Name="RowsRepeater"
+                        ElementClearing="OnRowClearing"
+                        ElementPrepared="OnRowPrepared">
+                        <ItemsRepeater.Layout>
+                            <StackLayout Spacing="2" />
+                        </ItemsRepeater.Layout>
+                    </ItemsRepeater>
+
+                    <Button
+                        x:Name="WidenButton"
+                        Height="36"
+                        Margin="2,6,2,0"
+                        Padding="12,0"
+                        HorizontalAlignment="Stretch"
+                        HorizontalContentAlignment="Stretch"
+                        Background="{ThemeResource UpNextButtonBgBrush}"
+                        BorderBrush="{ThemeResource UpNextButtonBorderBrush}"
+                        BorderThickness="1"
+                        CornerRadius="8"
+                        Visibility="Collapsed"
+                        Click="OnWidenClicked">
+                        <Grid>
+                            <TextBlock
+                                x:Name="WidenText"
+                                VerticalAlignment="Center"
+                                FontFamily="{StaticResource UpNextTextFont}"
+                                FontSize="12.5"
+                                Foreground="{ThemeResource UpNextInkPrimaryBrush}"
+                                IsTextScaleFactorEnabled="False" />
+                            <FontIcon
+                                HorizontalAlignment="Right"
+                                VerticalAlignment="Center"
+                                FontFamily="{StaticResource UpNextGlyphFont}"
+                                FontSize="12"
+                                Foreground="{ThemeResource UpNextInkSecondaryBrush}"
+                                Glyph="&#xE72A;"
+                                IsTextScaleFactorEnabled="False" />
+                        </Grid>
+                    </Button>
+
+                    <StackPanel
+                        x:Name="EmptyStatePanel"
+                        Padding="24,40,24,12"
+                        HorizontalAlignment="Center"
+                        Spacing="8"
+                        Visibility="Collapsed">
+                        <Border
+                            Width="40"
+                            Height="40"
+                            HorizontalAlignment="Center"
+                            Background="{ThemeResource UpNextEmptyBadgeBgBrush}"
+                            CornerRadius="20">
+                            <FontIcon
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center"
+                                FontFamily="{StaticResource UpNextGlyphFont}"
+                                FontSize="16"
+                                Foreground="{ThemeResource UpNextInkSecondaryBrush}"
+                                Glyph="&#xE721;"
+                                IsTextScaleFactorEnabled="False" />
+                        </Border>
+                        <TextBlock
+                            x:Name="EmptyTitleText"
+                            HorizontalAlignment="Center"
+                            FontFamily="{StaticResource UpNextTextFont}"
+                            FontSize="14"
+                            FontWeight="SemiBold"
+                            Foreground="{ThemeResource UpNextInkPrimaryBrush}"
+                            IsTextScaleFactorEnabled="False"
+                            TextAlignment="Center"
+                            TextWrapping="Wrap" />
+                        <TextBlock
+                            x:Name="EmptyBodyText"
+                            HorizontalAlignment="Center"
+                            FontFamily="{StaticResource UpNextTextFont}"
+                            FontSize="12.5"
+                            Foreground="{ThemeResource UpNextInkSecondaryBrush}"
+                            IsTextScaleFactorEnabled="False"
+                            TextAlignment="Center"
+                            TextWrapping="Wrap" />
+                        <Button
+                            x:Name="EmptyWidenButton"
+                            Height="32"
+                            Margin="0,4,0,0"
+                            Padding="14,0"
+                            HorizontalAlignment="Center"
+                            Background="{ThemeResource UpNextButtonBgBrush}"
+                            BorderBrush="{ThemeResource UpNextButtonBorderBrush}"
+                            BorderThickness="1"
+                            CornerRadius="16"
+                            FontFamily="{StaticResource UpNextTextFont}"
+                            FontSize="12.5"
+                            Foreground="{ThemeResource UpNextInkPrimaryBrush}"
+                            Visibility="Collapsed"
+                            Click="OnWidenClicked" />
+                    </StackPanel>
+
+                    <TextBlock
+                        x:Name="IdleNoteText"
+                        Padding="10,12,10,4"
+                        FontFamily="{StaticResource UpNextTextFont}"
+                        FontSize="12.5"
+                        Foreground="{ThemeResource UpNextInkSecondaryBrush}"
+                        IsTextScaleFactorEnabled="False"
+                        TextWrapping="Wrap"
+                        Visibility="Collapsed" />
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- Status footer (toast or keyboard hints) -->
+            <Border
+                Grid.Row="3"
+                Padding="14,0"
+                Background="Transparent"
+                BorderBrush="{ThemeResource UpNextDividerBrush}"
+                BorderThickness="0,1,0,0"
+                CornerRadius="0,0,13,13">
+                <Grid VerticalAlignment="Center">
+                    <StackPanel
+                        x:Name="ToastPanel"
+                        Orientation="Horizontal"
+                        Spacing="6"
+                        Visibility="Collapsed">
+                        <FontIcon
+                            x:Name="ToastIcon"
+                            VerticalAlignment="Center"
+                            FontFamily="{StaticResource UpNextGlyphFont}"
+                            FontSize="12"
+                            Foreground="{ThemeResource UpNextAccentBrush}"
+                            Glyph="&#xE73E;"
+                            IsTextScaleFactorEnabled="False" />
+                        <TextBlock
+                            x:Name="ToastText"
+                            VerticalAlignment="Center"
+                            FontFamily="{StaticResource UpNextTextFont}"
+                            FontSize="11.5"
+                            Foreground="{ThemeResource UpNextInkPrimaryBrush}"
+                            IsTextScaleFactorEnabled="False"
+                            TextTrimming="CharacterEllipsis"
+                            TextWrapping="NoWrap" />
+                    </StackPanel>
+
+                    <StackPanel
+                        x:Name="HintsPanel"
+                        Orientation="Horizontal"
+                        Spacing="14">
+                        <StackPanel Orientation="Horizontal" Spacing="5">
+                            <Border Padding="5,1" Background="{ThemeResource UpNextKeycapBgBrush}" BorderBrush="{ThemeResource UpNextKeycapBorderBrush}" BorderThickness="1" CornerRadius="4">
+                                <TextBlock FontFamily="{StaticResource UpNextTextFont}" FontSize="10" Foreground="{ThemeResource UpNextKeycapFgBrush}" IsTextScaleFactorEnabled="False" Text="↵" />
+                            </Border>
+                            <TextBlock x:Name="HintPlayText" VerticalAlignment="Center" FontFamily="{StaticResource UpNextTextFont}" FontSize="11.5" Foreground="{ThemeResource UpNextInkSecondaryBrush}" IsTextScaleFactorEnabled="False" />
+                        </StackPanel>
+                        <StackPanel x:Name="HintPlayNextGroup" Orientation="Horizontal" Spacing="5">
+                            <Border Padding="5,1" Background="{ThemeResource UpNextKeycapBgBrush}" BorderBrush="{ThemeResource UpNextKeycapBorderBrush}" BorderThickness="1" CornerRadius="4">
+                                <TextBlock FontFamily="{StaticResource UpNextTextFont}" FontSize="10" Foreground="{ThemeResource UpNextKeycapFgBrush}" IsTextScaleFactorEnabled="False" Text="Ctrl ↵" />
+                            </Border>
+                            <TextBlock x:Name="HintPlayNextText" VerticalAlignment="Center" FontFamily="{StaticResource UpNextTextFont}" FontSize="11.5" Foreground="{ThemeResource UpNextInkSecondaryBrush}" IsTextScaleFactorEnabled="False" />
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="5">
+                            <Border Padding="5,1" Background="{ThemeResource UpNextKeycapBgBrush}" BorderBrush="{ThemeResource UpNextKeycapBorderBrush}" BorderThickness="1" CornerRadius="4">
+                                <TextBlock FontFamily="{StaticResource UpNextTextFont}" FontSize="10" Foreground="{ThemeResource UpNextKeycapFgBrush}" IsTextScaleFactorEnabled="False" Text="Esc" />
+                            </Border>
+                            <TextBlock x:Name="HintCloseText" VerticalAlignment="Center" FontFamily="{StaticResource UpNextTextFont}" FontSize="11.5" Foreground="{ThemeResource UpNextInkSecondaryBrush}" IsTextScaleFactorEnabled="False" />
+                        </StackPanel>
+                    </StackPanel>
+                </Grid>
+            </Border>
+        </Grid>
+    </Border>
+</UserControl>

@@ -18,10 +18,10 @@
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
             <TextBlock x:Name="HeaderText" FontWeight="SemiBold" VerticalAlignment="Center"/>
-            <Border x:Name="ModeBadge" Grid.Column="1" CornerRadius="10" Padding="8,2"
+            <Border x:Name="ModeBadge" Grid.Column="1" CornerRadius="10" Padding="8,2,8,3" VerticalAlignment="Center"
                     Background="{ThemeResource AccentFillColorDefaultBrush}" HorizontalAlignment="Left"
                     Visibility="Collapsed">
-                <TextBlock x:Name="ModeText" FontSize="11"
+                <TextBlock x:Name="ModeText" FontSize="11" VerticalAlignment="Center"
                            Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}"/>
             </Border>
             <Button x:Name="CloseButton" Grid.Column="2" Click="CloseInspector" Style="{StaticResource QuietButtonStyle}"
@@ -41,8 +41,7 @@
         <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
             <StackPanel Spacing="6">
                 <TextBlock x:Name="TitleText" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" MaxLines="2"/>
-                <TextBlock x:Name="ArtistText" TextWrapping="Wrap"
-                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                <StackPanel x:Name="ArtistLinks" Spacing="2"/>
                 <StackPanel x:Name="MetaPanel" Spacing="4" Margin="0,4,0,0"/>
             </StackPanel>
         </ScrollViewer>
@@ -55,6 +54,7 @@
                 </StackPanel>
             </Button>
             <Button x:Name="LyricsButton" Click="OpenLyrics"/>
+            <Button x:Name="ScrapeButton" Click="OpenScraper" IsEnabled="False"/>
         </StackPanel>
     </Grid>
 </UserControl>

@@ -1,0 +1,17 @@
+<Project>
+  <!-- With the projection disabled, the WebView2 package offers desktop .NET references.
+       WinUI's activation manifest instead needs the native WinRT server with the same filename. -->
+  <Target Name="ResolveWinUIWebView2Server" BeforeTargets="ResolveAssemblyReferences"
+          Condition="'$(WebView2EnableCsWinRTProjection)' == 'false'">
+    <ItemGroup>
+      <Reference Remove="@(Reference)" Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('%(Reference.Filename)', '^Microsoft\.Web\.WebView2\.(Core|WinForms|Wpf)$'))" />
+    </ItemGroup>
+    <PropertyGroup Condition="'$(OutputType)' == 'WinExe'">
+      <_WinUIWebView2Server>$(NugetRoot)\runtimes\win-$(EffectivePlatform)\native_uap\Microsoft.Web.WebView2.Core.dll</_WinUIWebView2Server>
+    </PropertyGroup>
+    <Error Condition="'$(OutputType)' == 'WinExe' And !Exists('$(_WinUIWebView2Server)')" Text="The native WebView2 WinRT server required by WinUI is missing." />
+    <ItemGroup Condition="'$(OutputType)' == 'WinExe'">
+      <ReferenceCopyLocalPaths Include="$(_WinUIWebView2Server)" />
+    </ItemGroup>
+  </Target>
+</Project>

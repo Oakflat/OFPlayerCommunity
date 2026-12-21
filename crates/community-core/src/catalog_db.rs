@@ -1,6 +1,10 @@
 use crate::{
     artwork_store::{resolve_stored_track_artwork, store_track_artwork},
     db_helpers::*,
+    desktop_state::{
+        bump_state_revisions_in_connection, REVISION_CATALOG_STATE_KEY,
+        REVISION_NAVIGATION_STATE_KEY,
+    },
     desktop_types::CatalogSnapshot,
     schema::build_track_projection,
 };
@@ -243,6 +247,13 @@ pub(crate) fn ensure_catalog_consistency(
 
     if !tracks_to_upsert.is_empty() {
         upsert_tracks(&transaction, &tracks_to_upsert)?;
+        transaction
+            .execute("DELETE FROM catalog_browse_cache", [])
+            .map_err(|error| format!("Failed to clear catalog browse cache: {error}"))?;
+        bump_state_revisions_in_connection(
+            &transaction,
+            &[REVISION_CATALOG_STATE_KEY, REVISION_NAVIGATION_STATE_KEY],
+        )?;
     }
 
     transaction
@@ -402,6 +413,14 @@ pub(crate) fn upsert_tracks(
     transaction: &Transaction<'_>,
     records: &[Value],
 ) -> Result<(), String> {
+    upsert_tracks_with_artwork(transaction, records, &Default::default())
+}
+
+pub(crate) fn upsert_tracks_with_artwork(
+    transaction: &Transaction<'_>,
+    records: &[Value],
+    artwork_by_track: &std::collections::HashMap<String, crate::artwork_store::StoredTrackArtwork>,
+) -> Result<(), String> {
     if records.is_empty() {
         return Ok(());
     }
@@ -414,7 +433,7 @@ pub(crate) fn upsert_tracks(
              ON CONFLICT(id) DO UPDATE SET
                library_id = excluded.library_id,
                library_order = excluded.library_order,
-               imported_at_text = excluded.imported_at_text,
+               imported_at_text = CASE WHEN tracks.imported_at_text != '' THEN tracks.imported_at_text ELSE excluded.imported_at_text END,
                is_favorite = excluded.is_favorite,
                title = excluded.title,
                display_title = excluded.display_title,
@@ -454,8 +473,11 @@ pub(crate) fn upsert_tracks(
         .prepare("DELETE FROM track_artwork WHERE track_id = ?1")
         .map_err(|error| format!("Failed to prepare desktop track artwork delete: {error}"))?;
 
+    let mut registered = std::collections::HashSet::new();
     for record in records {
         let id = required_text_field(record, "id", "desktop track")?;
+        let normalized_record = crate::catalog_browse::reconcile_artist_edit(transaction, record)?;
+        let record = normalized_record.as_ref();
         let library_id = required_text_field(record, "libraryId", "desktop track")?;
         let library_order = required_integer_field(record, "libraryOrder", "desktop track")?;
         let imported_at = required_text_field(record, "importedAt", "desktop track")?;
@@ -469,7 +491,24 @@ pub(crate) fn upsert_tracks(
         let payload_json = serialize_value(&strip_track_artwork(record.clone()), "desktop track")?;
         let updated_at = current_unix_timestamp();
 
-        if let Some(stored_artwork) = store_track_artwork(&artwork)? {
+        let stored_artwork = if let Some(stored) = artwork_by_track.get(&id) {
+            if registered.insert((
+                &stored.content_hash,
+                &stored.artwork_path,
+                stored.byte_length,
+            )) {
+                crate::artwork_store::register_indexed_artwork(
+                    transaction,
+                    &stored.content_hash,
+                    &stored.artwork_path,
+                    stored.byte_length,
+                )?;
+            }
+            Some(std::borrow::Cow::Borrowed(stored))
+        } else {
+            store_track_artwork(transaction, &artwork)?.map(std::borrow::Cow::Owned)
+        };
+        if let Some(stored_artwork) = stored_artwork {
             artwork_upsert_statement
                 .execute(params![
                     id.as_str(),
@@ -531,23 +570,54 @@ pub(crate) fn strip_track_artwork(mut track: Value) -> Value {
     track
 }
 
-pub(crate) fn load_track_artwork(
+/// Loads the image reference for one track together with the digest that
+/// identifies the shared cover, so callers can reach the artwork thumbnail index
+/// without a second lookup.
+pub(crate) fn load_track_artwork_reference(
     connection: &Connection,
     track_id: &str,
-) -> Result<Option<String>, String> {
+) -> Result<Option<crate::artwork_store::TrackArtworkReference>, String> {
     connection
         .query_row(
-            "SELECT artwork_text, COALESCE(artwork_path, '') FROM track_artwork WHERE track_id = ?1",
+            "SELECT artwork_text,
+                    COALESCE(artwork_path, ''),
+                    COALESCE(content_hash, ''),
+                    COALESCE(mime_type, ''),
+                    COALESCE(byte_length, 0)
+               FROM track_artwork
+              WHERE track_id = ?1",
             [track_id],
             |row| {
-                Ok(resolve_stored_track_artwork(
+                Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, i64>(4)?,
                 ))
             },
         )
         .optional()
-        .map_err(|error| format!("Failed to read desktop track artwork '{track_id}': {error}"))
+        .map_err(|error| format!("Failed to read desktop track artwork '{track_id}': {error}"))?
+        .map(
+            |(artwork_text, artwork_path, content_hash, mime_type, byte_length)| {
+                Ok(resolve_stored_track_artwork(
+                    artwork_text,
+                    artwork_path,
+                    content_hash,
+                    mime_type,
+                    byte_length,
+                ))
+            },
+        )
+        .transpose()
+}
+
+pub(crate) fn load_track_artwork(
+    connection: &Connection,
+    track_id: &str,
+) -> Result<Option<String>, String> {
+    Ok(load_track_artwork_reference(connection, track_id)?.map(|artwork| artwork.reference))
 }
 
 pub(crate) fn attach_track_artwork(
@@ -698,7 +768,7 @@ pub(crate) fn load_library_values(transaction: &Transaction<'_>) -> Result<Vec<V
 }
 
 pub(crate) fn load_library_track_values(
-    transaction: &Transaction<'_>,
+    transaction: &Connection,
     library_id: &str,
 ) -> Result<Vec<Value>, String> {
     load_payloads(
@@ -713,7 +783,7 @@ pub(crate) fn load_library_track_values(
 }
 
 pub(crate) fn load_playlist_relation_values(
-    transaction: &Transaction<'_>,
+    transaction: &Connection,
     playlist_id: &str,
 ) -> Result<Vec<Value>, String> {
     load_payloads(

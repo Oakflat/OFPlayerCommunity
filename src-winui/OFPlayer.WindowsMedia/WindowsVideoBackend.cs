@@ -799,8 +799,7 @@ public sealed partial class WindowsVideoBackend : IDisposable
         var request = ++subtitleRequest;
         if (!new[] { ".srt", ".vtt" }.Contains(System.IO.Path.GetExtension(filePath), StringComparer.OrdinalIgnoreCase))
             throw new NotSupportedException("首版外部字幕支持 SRT 和 WebVTT；不加载 ASS/SSA 引擎。");
-        var file = await StorageFile.GetFileFromPathAsync(filePath);
-        var stream = await file.OpenReadAsync();
+        var stream = await OpenNormalizedSubtitleStreamAsync(filePath);
         if (disposed || active != scope || request != subtitleRequest) { stream.Dispose(); throw new OperationCanceledException("Subtitle load superseded."); }
         scope.SubtitleStreams.Add(stream);
         var text = TimedTextSource.CreateFromStream(stream);

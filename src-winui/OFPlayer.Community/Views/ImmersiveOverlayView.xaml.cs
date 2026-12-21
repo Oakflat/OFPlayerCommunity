@@ -1,626 +1,519 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Numerics;
 using System.Text.Json;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.Web.WebView2.Core;
+using Microsoft.UI.Xaml.Hosting;
+using Microsoft.UI.Xaml.Media;
+using OFPlayer.WinUI.Core.Lyrics;
+using OFPlayer_WinUI.Models;
 using OFPlayer_WinUI.Services;
 using OFPlayer_WinUI.ViewModels;
-using Windows.Graphics;
+using OFPlayer_WinUI.Views.Immersive;
+using Windows.UI;
 
 namespace OFPlayer_WinUI.Views;
+
 /// <summary>
-/// Immersive player as an in-window overlay (old front-end semantics: the main
-/// window switches to a full-screen immersive view - it is NOT a separate OS
-/// window). Hosts the dedicated Vue build with the strict bridge allowlist.
+/// Pure native WinUI 3 in-window immersive player overlay: Direct3D 11 flowing mesh
+/// cover backdrop, damped TTML/LRC lyrics viewport, auto-hiding playback controls,
+/// and native Up-Next search card with Shelf Cat. Input, footer auto-hide, and
+/// responsive stage transitions live in <c>ImmersiveOverlayView.Input.cs</c>.
 /// </summary>
 public sealed partial class ImmersiveOverlayView : UserControl
 {
-    private const long MaxArtworkBytes = 4 * 1024 * 1024;
-    private const string PageUrl = "https://ofplayer.local/immersive.html";
+    private const int FooterAutoHideDelayMs = 5000;
+    private const int FooterActivityThrottleMs = 250;
+    private const int IdleResourceReleaseDelayMs = 15000;
+
+    private static readonly Vector4 EnterEase = new(0.22f, 1f, 0.36f, 1f);
+    private static readonly Vector4 ExitEase = new(0.4f, 0f, 1f, 1f);
+
+    private readonly SolidColorBrush glassNormalBg = new(Color.FromArgb(20, 255, 255, 255));
+    private readonly SolidColorBrush glassHoverBg = new(Color.FromArgb(51, 255, 255, 255));
+    private readonly SolidColorBrush glassActiveBg = new(Color.FromArgb(89, 150, 190, 255));
+    private readonly SolidColorBrush quietTransparentBg = new(Color.FromArgb(0, 0, 0, 0));
+    private readonly SolidColorBrush quietHoverBg = new(Color.FromArgb(28, 255, 255, 255));
+    private readonly SolidColorBrush primaryNormalBg = new(Color.FromArgb(51, 255, 255, 255));
+    private readonly SolidColorBrush primaryHoverBg = new(Color.FromArgb(74, 255, 255, 255));
+    private readonly SolidColorBrush artistLinkBrush = new(Color.FromArgb(158, 245, 245, 247));
+    private readonly SolidColorBrush artistLinkHoverBrush = new(Color.FromArgb(255, 255, 255, 255));
+
+    private readonly ImmersiveBackdropSurface backdrop = new();
+    private readonly DispatcherQueueTimer footerHideTimer;
+    private readonly DispatcherQueueTimer playbackClockTimer;
+    private readonly DispatcherQueueTimer idleReleaseTimer;
+    private readonly Microsoft.UI.Composition.Visual artworkHostVisual;
+    private readonly Microsoft.UI.Composition.Visual seekFillVisual;
+    private readonly Microsoft.UI.Composition.Visual seekThumbVisual;
+    private readonly string instanceToken = Guid.NewGuid().ToString("N");
+    private double lastArtworkShiftX = double.NaN;
+    private int lastDisplayedSec = -1;
+    private int lastDisplayedDurSec = -1;
+
     private MainViewModel? viewModel;
-    private bool webViewConfigured;
+    private MainViewModel? attachedViewModel;
     private bool started;
     private bool closed;
     private bool presentationActive;
-    private bool pageReady;
-    private string? publishedTrackMetadata;
-    private long trackMetadataRevision;
-    private Task initialization = Task.CompletedTask;
-    private bool backgroundMode;
-    private CoreWebView2MemoryUsageTargetLevel? appliedMemoryTarget;
-    internal void SetBackgroundMode(bool background)
-    {
-        backgroundMode = background;
-        ApplyMemoryTarget();
-    }
+    private bool taskbarHidden;
+    private bool footerPinned;
+    private bool footerCollapsed;
+    private bool footerHovering;
+    private long lastFooterActivityMs;
 
-    private void ApplyMemoryTarget()
-    {
-        if (closed || !pageReady || Web.CoreWebView2 is not { } core)
-            return;
-        try
-        {
-            var target = presentationActive ? CoreWebView2MemoryUsageTargetLevel.Normal : CoreWebView2MemoryUsageTargetLevel.Low;
-            core.MemoryUsageTargetLevel = target;
-            if (appliedMemoryTarget != target)
-                PreviewLog.Write($"immersive memory target: {target}; windowBackground={backgroundMode}");
-            appliedMemoryTarget = target;
-        }
-        catch (Exception error)
-        {
-            PreviewLog.Write($"immersive memory hint unavailable: {error.Message}");
-        }
-    }
+    private string? activeTrackId;
+    private string currentTitle = string.Empty;
+    private string currentArtist = string.Empty;
+    private string? currentArtwork;
+    private bool playing;
+    private double durationSeconds;
+    private double anchorPositionSeconds;
+    private long anchorTick;
+    private double displayPositionSeconds;
+    private bool seekScrubbing;
+    private double seekScrubSeconds;
+    private bool suppressVolumeEvent;
+    private double lastAudibleVolumePct = 80;
+    private double upNextReservePx;
+    private bool hasLyrics;
+    private bool playbackLoopAttached;
 
-#if DEBUG
-    internal bool IsReadyForVerification => pageReady;
-    internal async Task<string> ProbePageForVerificationAsync() => await Web.CoreWebView2.ExecuteScriptAsync(
-        "window.__ofplayerWarmProbe ||= crypto.randomUUID()");
-#endif
+    private int trackRequestToken;
+    private int lyricsRequestToken;
+    private string appliedLyricsKey = string.Empty;
+    private CancellationTokenSource? artworkLoadCts;
+    private Microsoft.UI.Composition.SpriteVisual? artworkShadowVisual;
+
     public event EventHandler? CloseRequested;
     public event EventHandler? ToggleTaskbarRequested;
+
+#if DEBUG
+    internal bool IsReadyForVerification => !closed;
+    internal Task<string> ProbePageForVerificationAsync() => Task.FromResult(instanceToken);
+#endif
+
     public ImmersiveOverlayView()
     {
         InitializeComponent();
-        ApplyFailureLocalization();
+        BackdropHost.Children.Add(backdrop);
+        InitializeArtworkShadow();
+        ElementCompositionPreview.SetIsTranslationEnabled(FooterBar, true);
+        ElementCompositionPreview.SetIsTranslationEnabled(ArtworkHost, true);
+        ElementCompositionPreview.SetIsTranslationEnabled(ArtworkCard, true);
+        ElementCompositionPreview.SetIsTranslationEnabled(MetaBlock, true);
+        ElementCompositionPreview.SetIsTranslationEnabled(ActionsBar, true);
+        ElementCompositionPreview.SetIsTranslationEnabled(LyricsStageHost, true);
+        ElementCompositionPreview.SetIsTranslationEnabled(SeekThumb, true);
+
+        artworkHostVisual = ElementCompositionPreview.GetElementVisual(ArtworkHost);
+        seekFillVisual = ElementCompositionPreview.GetElementVisual(SeekFill);
+        seekFillVisual.CenterPoint = new Vector3(0f, 2.5f, 0f);
+        seekFillVisual.Scale = new Vector3(0f, 1f, 1f);
+        seekThumbVisual = ElementCompositionPreview.GetElementVisual(SeekThumb);
+
+        playbackClockTimer = DispatcherQueue.CreateTimer();
+        playbackClockTimer.Interval = TimeSpan.FromMilliseconds(200);
+        playbackClockTimer.Tick += (_, _) => OnPlaybackClockTick();
+
+        footerHideTimer = DispatcherQueue.CreateTimer();
+        footerHideTimer.IsRepeating = false;
+        footerHideTimer.Interval = TimeSpan.FromMilliseconds(FooterAutoHideDelayMs);
+        footerHideTimer.Tick += (_, _) =>
+        {
+            if (!footerPinned && !footerHovering && !seekScrubbing) SetFooterCollapsed(true);
+        };
+
+        idleReleaseTimer = DispatcherQueue.CreateTimer();
+        idleReleaseTimer.IsRepeating = false;
+        idleReleaseTimer.Interval = TimeSpan.FromMilliseconds(IdleResourceReleaseDelayMs);
+        idleReleaseTimer.Tick += (_, _) => ReleaseIdleResources(clearFieldCache: false);
+
+        LyricsView.LineClicked += startMs => _ = SeekToSecondsAsync(startMs / 1000.0);
+        UpNextLayer.ReserveChanged += OnUpNextReserveChanged;
+
         Localization.LanguageChanged += OnLanguageChanged;
         Unloaded += (_, _) => OnClosedCleanup();
+        ApplyLocalization();
     }
 
-    /// <summary>Called by the shell right after the overlay becomes visible.</summary>
     public void Start()
     {
-        using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("ImmersiveOverlayView.xaml.Start");
-        if (started)
+        using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("ImmersiveOverlayView.Start");
+        if (started || closed) return;
+        started = true;
+        AttachViewModel();
+        PlaybackEventRelay.PlaybackChanged += OnPlaybackEvent;
+    }
+
+    public void Preload() => Start();
+
+    internal void SetBackgroundMode(bool background)
+    {
+        if (background && !presentationActive)
         {
-            return;
+            idleReleaseTimer.Stop();
+            backdrop.SetPresentationState(false, false);
+            LyricsView.SetPresentationActive(false);
+            SetPlaybackClockLoop(false);
+            ReleaseIdleResources(clearFieldCache: true);
+        }
+    }
+
+    private void ReleaseIdleResources(bool clearFieldCache)
+    {
+        if (closed || presentationActive) return;
+        ReleaseHeroCoverBitmap();
+        UpNextLayer.TrimIdleResources();
+        backdrop.ReleaseGpuResources(clearFieldCache);
+    }
+
+    public bool TryHandleEscape() => presentationActive && UpNextLayer.TryHandleEscape();
+
+    public void SetTaskbarHidden(bool hidden)
+    {
+        taskbarHidden = hidden;
+        TaskbarIcon.Glyph = hidden ? "\uE73F" : "\uE740";
+        UpdateActionLabels();
+    }
+
+    public void NotifyWebEnter()
+    {
+        using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("ImmersiveOverlayView.NotifyWebEnter");
+        if (closed) return;
+        Start();
+        AttachViewModel();
+
+        presentationActive = true;
+        idleReleaseTimer.Stop();
+        appliedLyricsKey = string.Empty;
+        trackRequestToken++;
+        lyricsRequestToken++;
+
+        SyncFromCurrentViewModel(forceTrackReload: true);
+        EnsureHeroCoverLoaded();
+        backdrop.SetPresentationState(true, playing);
+        LyricsView.SetPresentationActive(true);
+        UpNextLayer.SetPresentationState(true, activeTrackId, playing);
+        SetPlaybackClockLoop(playing);
+
+        SetFooterCollapsed(false, immediate: true);
+        ScheduleFooterAutoHide();
+        PlayEnterAnimation();
+        Focus(FocusState.Programmatic);
+    }
+
+    public void NotifyWebExit()
+    {
+        using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("ImmersiveOverlayView.NotifyWebExit");
+        if (closed) return;
+        presentationActive = false;
+        footerHideTimer.Stop();
+        footerHovering = false;
+        seekScrubbing = false;
+        trackRequestToken++;
+        lyricsRequestToken++;
+
+        SetPlaybackClockLoop(false);
+        backdrop.SetPresentationState(false, false);
+        LyricsView.SetPresentationActive(false);
+        UpNextLayer.SetPresentationState(false, activeTrackId, false);
+        PlayLeaveAnimation();
+        idleReleaseTimer.Stop();
+        idleReleaseTimer.Start();
+    }
+
+    internal Task ReleaseAsync()
+    {
+        OnClosedCleanup();
+        return Task.CompletedTask;
+    }
+
+    private void AttachViewModel()
+    {
+        var active = viewModel = MainViewModel.Active;
+        UpNextLayer.AttachViewModel(active);
+        if (ReferenceEquals(attachedViewModel, active)) return;
+
+        if (attachedViewModel is not null)
+        {
+            attachedViewModel.LyricsChanged -= OnLyricsChanged;
+            attachedViewModel.PropertyChanged -= OnViewModelPropertyChanged;
         }
 
-        started = true;
-        // The overlay is created during MainWindow.InitializeComponent, before the
-        // view model exists; resolve it lazily on first entry.
-        viewModel ??= MainViewModel.Active;
-        initialization = ReloadWebViewAsync();
-    }
-
-    /// <summary>
-    /// Warms the WebView2 shortly after app startup (hidden) so the first entry
-    /// renders instantly instead of paying runtime + navigation cost on open.
-    /// </summary>
-    public void Preload() => Start();
-    private void ExitClicked(object sender, RoutedEventArgs args)
-    {
-        using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.BeginOperation("ImmersiveOverlayView.xaml.ExitClicked");
-        CloseRequested?.Invoke(this, EventArgs.Empty);
-    }
-
-    // ---- failure page, retry, renderer-failure recovery ----
-    private string failureTitleKey = "immersive.failure.navigation.title";
-    private string failureDetail = string.Empty;
-    private string? failureDetailKey;
-    private (string Name, string Value)[] failureArguments = [];
-    private void ApplyFailureLocalization()
-    {
-        FailureTitle.Text = Localization.Get(failureTitleKey);
-        FailureDetail.Text = failureDetailKey is null ? failureDetail : Localization.Format(failureDetailKey, failureArguments);
-        RetryButton.Content = Localization.Get("common.retry");
-        ExitButton.Content = Localization.Get("immersive.exit");
+        attachedViewModel = active;
+        if (attachedViewModel is not null)
+        {
+            attachedViewModel.LyricsChanged += OnLyricsChanged;
+            attachedViewModel.PropertyChanged += OnViewModelPropertyChanged;
+        }
     }
 
     private void OnLanguageChanged() => DispatcherQueue.TryEnqueue(() =>
     {
-        if (closed)
-            return;
-        ApplyFailureLocalization();
-        if (pageReady)
-            PostEvent("web.locale", new { language = Localization.Resolved });
+        if (closed) return;
+        ApplyLocalization();
+        UpNextLayer.ApplyLocalization();
     });
-    private void ShowFailure(string titleKey, string detail, string? detailKey = null, params (string Name, string Value)[] arguments)
+
+    private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("ImmersiveOverlayView.xaml.ShowFailure");
-        if (closed)
+        if (closed || !presentationActive) return;
+        if (e.PropertyName is nameof(MainViewModel.CurrentTrackDetail) or nameof(MainViewModel.PlaybackArtwork)
+            or nameof(MainViewModel.PlaybackTitle) or nameof(MainViewModel.PlaybackArtist))
         {
-            return;
+            DispatcherQueue.TryEnqueue(() => { if (!closed && presentationActive) ApplyCurrentMetadataFromViewModel(); });
         }
-
-        failureTitleKey = titleKey;
-        failureDetail = detail;
-        failureDetailKey = detailKey;
-        failureArguments = arguments;
-        ApplyFailureLocalization();
-        PreviewLog.Write($"immersive failure: {FailureTitle.Text} :: {FailureDetail.Text}");
-        FailureOverlay.Visibility = Visibility.Visible;
-    }
-
-    private void HideFailure()
-    {
-        using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("ImmersiveOverlayView.xaml.HideFailure");
-        FailureOverlay.Visibility = Visibility.Collapsed;
-    }
-
-    private void RetryClicked(object sender, RoutedEventArgs args)
-    {
-        using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.BeginOperation("ImmersiveOverlayView.xaml.RetryClicked");
-        if (closed || !initialization.IsCompleted)
-            return;
-        initialization = ReloadWebViewAsync();
-    }
-
-    private async Task ReloadWebViewAsync()
-    {
-        using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("ImmersiveOverlayView.xaml.ReloadWebViewAsync");
-        try
-        {
-            var webRoot = Path.Combine(AppContext.BaseDirectory, "Assets", "web");
-            if (!File.Exists(Path.Combine(webRoot, "immersive.html")))
-            {
-                PreviewLog.Write($"immersive page missing: {Path.Combine(webRoot, "immersive.html")}");
-                ShowFailure("immersive.failure.resources.title", string.Empty, "immersive.failure.resources.detail");
-                return;
-            }
-
-            var environment = await WebViewEnvironmentProvider.GetAsync();
-            if (closed)
-                return;
-            await Web.EnsureCoreWebView2Async(environment);
-            if (closed)
-                return;
-            var core = Web.CoreWebView2;
-            if (core is null)
-            {
-                ShowFailure("immersive.failure.container.title", string.Empty, "immersive.failure.container.detail");
-                return;
-            }
-
-            if (!webViewConfigured)
-            {
-                ConfigureCoreWebView(core, webRoot);
-                webViewConfigured = true;
-            }
-
-            HideFailure();
-            pageReady = false;
-            core.Navigate(PageUrl);
-        }
-        catch (Exception error)
-        {
-            if (closed)
-                return;
-            PreviewLog.Write($"immersive init failed: {error.GetType().Name}: {error.Message}");
-            ShowFailure("immersive.failure.init", string.Empty, OFPlayer.WinUI.Core.FailureReason.Generic);
-        }
-    }
-
-    private void ConfigureCoreWebView(CoreWebView2 core, string webRoot)
-    {
-        using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("ImmersiveOverlayView.xaml.ConfigureCoreWebView");
-        core.SetVirtualHostNameToFolderMapping("ofplayer.local", webRoot, CoreWebView2HostResourceAccessKind.DenyCors);
-        core.WebMessageReceived += OnWebMessageReceived;
-        PlaybackEventRelay.PlaybackChanged += OnPlaybackEvent;
-        AttachLyricsRelay();
-        core.ProcessFailed += (_, failedArgs) =>
-        {
-            pageReady = false;
-            PreviewLog.Write($"immersive renderer failed: kind={failedArgs.ProcessFailedKind}");
-            ShowFailure("immersive.failure.process.title", string.Empty, "immersive.failure.process.detail");
-        };
-        core.NavigationCompleted += (navSender, completedArgs) =>
-        {
-            if (completedArgs.IsSuccess)
-            {
-                HideFailure();
-            }
-            else
-            {
-                PreviewLog.Write($"immersive navigation failed: status={completedArgs.WebErrorStatus}");
-                ShowFailure("immersive.failure.navigation.title", string.Empty, "immersive.failure.navigation.detail");
-            }
-        };
-    }
-
-    private void OnPlaybackEvent(JsonElement snapshot)
-    {
-        using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("ImmersiveOverlayView.xaml.OnPlaybackEvent");
-        if (closed || !presentationActive || !pageReady)
-            return;
-        DispatcherQueue.TryEnqueue(() =>
-        {
-            if (closed || !presentationActive || !pageReady || Web.CoreWebView2 is null)
-            {
-                return;
-            }
-
-            try
-            {
-                Web.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new { @event = "playback", data = snapshot }));
-                PublishTrackMetadata();
-            }
-            catch (Exception error)
-            {
-                PreviewLog.Write($"immersive push failed: {error.GetType().Name}: {error.Message}");
-            }
-        });
-    }
-
-    /// <summary>
-    /// R4-3: relays same-track lyric edits to the page. A playback event only carries
-    /// the trackId, so bind/clear/reparse on the *current* track would otherwise never
-    /// reach the immersive view. The (trackId, version) pair lets the page dedupe.
-    /// </summary>
-    private void AttachLyricsRelay()
-    {
-        using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("ImmersiveOverlayView.xaml.AttachLyricsRelay");
-        lyricsRelayTarget ??= viewModel ??= MainViewModel.Active;
-        if (lyricsRelayTarget is not null)
-        {
-            lyricsRelayTarget.LyricsChanged -= OnLyricsChanged;
-            lyricsRelayTarget.LyricsChanged += OnLyricsChanged;
-            lyricsRelayTarget.PropertyChanged -= OnTrackMetadataChanged;
-            lyricsRelayTarget.PropertyChanged += OnTrackMetadataChanged;
-        }
-    }
-
-    private void OnTrackMetadataChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
-    {
-        if (args.PropertyName is nameof(MainViewModel.CurrentTrackDetail) or nameof(MainViewModel.PlaybackArtwork))
-            DispatcherQueue.TryEnqueue(PublishTrackMetadata);
-    }
-
-    private void PublishTrackMetadata()
-    {
-        if (closed || !presentationActive || !pageReady || viewModel is not { } model)
-            return;
-        var id = model.Playback.ActiveTrackId;
-        if (!model.UsesCurrentPlaybackPresentation(id))
-        {
-            publishedTrackMetadata = null;
-            return;
-        }
-
-        var detail = BuildWebTrackDetail(RemotePlaybackPresentation.WebDetail(model.CurrentTrackDetail, id!, true));
-        var signature = model.PlaybackPresentationScope + "\n" + id + "\n" + detail.GetRawText();
-        if (signature == publishedTrackMetadata)
-            return;
-        publishedTrackMetadata = signature;
-        PostEvent("track.metadata", new { trackId = id, revision = ++trackMetadataRevision, track = detail });
     }
 
     private void OnLyricsChanged()
     {
-        using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("ImmersiveOverlayView.xaml.OnLyricsChanged");
-        var target = lyricsRelayTarget;
-        // The page refreshes lyrics on each entry, including edits made while hidden.
-        if (closed || !presentationActive || !pageReady || target is null)
-        {
-            return;
-        }
+        if (closed || !presentationActive || attachedViewModel is not { } vm) return;
+        var trackId = vm.ActiveLyricsTrackId ?? activeTrackId;
+        var version = vm.LyricsVersion;
+        if (string.IsNullOrEmpty(trackId) || trackId != activeTrackId) return;
+        var key = $"{trackId}#{version}";
+        if (key == appliedLyricsKey) return;
 
-        var payload = new
-        {
-            trackId = target.ActiveLyricsTrackId,
-            version = target.LyricsVersion
-        };
         DispatcherQueue.TryEnqueue(() =>
         {
-            if (closed || !presentationActive || !pageReady || Web.CoreWebView2 is null)
-            {
-                return;
-            }
-
-            try
-            {
-                Web.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new { @event = "lyrics.changed", data = payload }));
-            }
-            catch (Exception error)
-            {
-                PreviewLog.Write($"immersive lyrics push failed: {error.GetType().Name}: {error.Message}");
-            }
+            if (!closed && presentationActive && trackId == activeTrackId)
+                _ = LoadLyricsAsync(trackId, CurrentPlaybackSeconds(), key);
         });
     }
 
-    private MainViewModel? lyricsRelayTarget;
-    private async void OnWebMessageReceived(CoreWebView2 sender, CoreWebView2WebMessageReceivedEventArgs args)
+    private void OnPlaybackEvent(JsonElement snapshot)
     {
-        using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("ImmersiveOverlayView.xaml.OnWebMessageReceived");
-        long requestId = 0;
-        try
+        if (closed || !presentationActive) return;
+        var clone = snapshot.Clone();
+        DispatcherQueue.TryEnqueue(() => { if (!closed && presentationActive) ApplyPlaybackSnapshotJson(clone); });
+    }
+
+    private void SyncFromCurrentViewModel(bool forceTrackReload)
+    {
+        var vm = viewModel ?? MainViewModel.Active;
+        if (vm is null) return;
+        var pb = vm.Playback;
+        ApplyPlaybackCore(pb.ActiveTrackId, pb.Status == "Playing", pb.DurationSeconds, pb.PositionSeconds, pb.Volume, null, forceTrackReload);
+        ApplyCurrentMetadataFromViewModel();
+    }
+
+    private void ApplyPlaybackSnapshotJson(JsonElement payload)
+    {
+        if (payload.ValueKind != JsonValueKind.Object) return;
+        var trackId = ReadString(payload, "activeTrackId");
+        var isPlaying = string.Equals(ReadString(payload, "status"), "playing", StringComparison.OrdinalIgnoreCase);
+        var duration = ReadDouble(payload, "duration") ?? ReadDouble(payload, "durationSeconds") ?? durationSeconds;
+        var position = ReadDouble(payload, "currentTime") ?? ReadDouble(payload, "positionSeconds") ?? anchorPositionSeconds;
+        var volume = ReadDouble(payload, "volume");
+        long? queueVer = payload.TryGetProperty("queueVersion", out var qv) && qv.ValueKind == JsonValueKind.Number && qv.TryGetInt64(out var q) ? q : null;
+        ApplyPlaybackCore(trackId, isPlaying, duration, position, volume, queueVer, forceTrackReload: false);
+    }
+
+    private void ApplyPlaybackCore(string? nextTrackId, bool isPlaying, double duration, double position, double? volume, long? queueVersion, bool forceTrackReload)
+    {
+        var trackChanged = !string.Equals(activeTrackId, nextTrackId, StringComparison.Ordinal);
+        playing = isPlaying;
+        durationSeconds = double.IsFinite(duration) && duration > 0 ? duration : 0;
+        anchorPositionSeconds = double.IsFinite(position) && position >= 0 ? position : 0;
+        anchorTick = Stopwatch.GetTimestamp();
+        if (!seekScrubbing) displayPositionSeconds = anchorPositionSeconds;
+
+        if (volume is { } vol && double.IsFinite(vol))
         {
-            using var document = JsonDocument.Parse(args.WebMessageAsJson);
-            var root = document.RootElement;
-            if (root.ValueKind != JsonValueKind.Object)
+            var pct = Math.Clamp(vol * 100.0, 0, 100);
+            if (pct > 0.5) lastAudibleVolumePct = pct;
+            if (Math.Abs(VolumeSlider.Value - pct) > 0.4)
             {
-                return;
+                suppressVolumeEvent = true;
+                try { VolumeSlider.Value = pct; }
+                finally { suppressVolumeEvent = false; }
             }
-
-            if (root.TryGetProperty("event", out var eventName))
-            {
-                var name = eventName.GetString();
-                if (name == "web.ready")
-                {
-                    pageReady = true;
-                    ApplyMemoryTarget();
-                    PostEvent("web.locale", new { language = Localization.Resolved });
-                    PostEvent("web.taskbar", new { hidden = taskbarHidden });
-                    // Replay the latest shell state when navigation completes after
-                    // an enter/exit. The visible page requests exactly one snapshot.
-                    PostEvent(presentationActive ? "web.enter" : "web.hidden");
-                }
-                else if (name == "web.activity")
-                {
-                    PreviewLog.Write($"immersive activity: {root.GetProperty("data")}");
-                    OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Mark("immersive.web.activity", root.GetProperty("data").Clone());
-                }
-                else if (name == "web.error")
-                {
-                    PreviewLog.Write($"immersive page error: {root.GetProperty("data")}");
-                }
-                else if (name == "web.close-immersive")
-                {
-                    CloseRequested?.Invoke(this, EventArgs.Empty);
-                }
-                else if (name == "web.toggle-taskbar")
-                {
-                    ToggleTaskbarRequested?.Invoke(this, EventArgs.Empty);
-                }
-
-                return;
-            }
-
-            if (!root.TryGetProperty("id", out var idElement) || idElement.ValueKind != JsonValueKind.Number)
-            {
-                return;
-            }
-
-            requestId = idElement.GetInt64();
-            var command = root.TryGetProperty("command", out var commandElement) ? commandElement.GetString() : null;
-            var commandArgs = root.TryGetProperty("args", out var argsElement) ? argsElement : default;
-            var result = await DispatchBridgeCommandAsync(command, commandArgs);
-            Respond(requestId, result, null);
-            PreviewLog.Write($"immersive bridge ok: {command}");
+            UpdateVolumeIcon(pct);
         }
-        catch (Exception error)
+
+        PlayPauseIcon.Glyph = playing ? "\uE769" : "\uE768";
+        UpdatePlayPauseLabels();
+        UpdateTimeAndSeekUi(displayPositionSeconds);
+        backdrop.SetPlaying(playing);
+        LyricsView.SetPlaying(playing);
+        LyricsView.UpdateTime(LyricTimeline.ToMs(displayPositionSeconds));
+        SetPlaybackClockLoop(playing && presentationActive);
+
+        if (queueVersion is not null) UpNextLayer.NotifyQueueVersion(queueVersion);
+
+        if (!string.IsNullOrEmpty(nextTrackId) && (trackChanged || forceTrackReload))
         {
-            PreviewLog.Write($"immersive bridge failed: {error.GetType().Name}: {error.Message}");
-            if (requestId > 0)
+            if (trackChanged)
             {
-                Respond(requestId, null, error.Message);
+                SetHasLyrics(false);
+                LyricsView.SetLyrics(Array.Empty<LyricTimeline.DisplayLine>(), 0);
             }
+            activeTrackId = nextTrackId;
+            appliedLyricsKey = string.Empty;
+            UpNextLayer.SetPresentationState(presentationActive, activeTrackId, playing);
+            ApplyCurrentMetadataFromViewModel();
+            _ = LoadTrackAndLyricsAsync(nextTrackId, anchorPositionSeconds, animateCoverSwap: trackChanged);
+        }
+        else if (string.IsNullOrEmpty(nextTrackId) && activeTrackId is not null)
+        {
+            activeTrackId = null;
+            appliedLyricsKey = string.Empty;
+            SetHasLyrics(false);
+            LyricsView.SetLyrics(Array.Empty<LyricTimeline.DisplayLine>(), 0);
+            SetMetadata(string.Empty, string.Empty, [], false, null, animateCover: false);
+            StageNoticeText.Visibility = Visibility.Collapsed;
+            UpNextLayer.SetPresentationState(presentationActive, null, false);
         }
     }
 
-    private async Task<JsonElement> DispatchBridgeCommandAsync(string? command, JsonElement args)
+    private void ApplyCurrentMetadataFromViewModel()
     {
-        using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("ImmersiveOverlayView.xaml.DispatchBridgeCommandAsync");
-        if (command == "web_locale_get")
-            return JsonSerializer.SerializeToElement(new { language = Localization.Resolved });
-        var activeViewModel = (viewModel ??= MainViewModel.Active) ?? throw new InvalidOperationException("主视图模型不可用");
-        switch (command)
-        {
-            case "playback_snapshot":
-            {
-                var snapshot = await SendToHostAsync("playback_snapshot", null);
-                var text = snapshot.ToString();
-                PreviewLog.Write($"immersive snapshot: {(text.Length > 160 ? text[..160] : text)}");
-                return snapshot;
-            }
+        var vm = viewModel ?? MainViewModel.Active;
+        if (vm is null || string.IsNullOrEmpty(activeTrackId)) return;
+        if (!vm.UsesCurrentPlaybackPresentation(activeTrackId)) return;
 
-            case "playback_seek":
-            {
-                var seconds = ReadNumber(args, "seconds") ?? throw new InvalidOperationException("seconds 无效");
-                if (seconds < 0 || seconds > 604_800)
-                {
-                    throw new InvalidOperationException("seconds 超出范围");
-                }
-
-                await activeViewModel.SeekAsync(seconds);
-                return await SendToHostAsync("playback_snapshot", null);
-            }
-
-            case "desktop_catalog_get_track":
-            {
-                var trackId = ReadString(args, "trackId") ?? throw new InvalidOperationException("trackId 无效");
-                var includeArtwork = ReadBool(args, "includeArtwork") ?? false;
-                if (activeViewModel.UsesCurrentPlaybackPresentation(trackId))
-                {
-                    return BuildWebTrackDetail(RemotePlaybackPresentation.WebDetail(activeViewModel.CurrentTrackDetail, trackId, includeArtwork));
-                }
-
-                var track = await SendToHostAsync("desktop_catalog_get_track", new { trackId, includeArtwork });
-                return BuildWebTrackDetail(track);
-            }
-
-            case "lyrics_resolve_track":
-            {
-                var trackId = ReadString(args, "trackId") ?? throw new InvalidOperationException("trackId 无效");
-                double? position = ReadNumber(args, "positionSeconds");
-                return await activeViewModel.ResolvePlaybackLyricsAsync(trackId, position);
-            }
-
-            case "ui.toggle_play":
-                await activeViewModel.TogglePlaybackAsync();
-                return EmptyObject();
-            case "ui.play_next":
-                await activeViewModel.PlayNextAsync();
-                return EmptyObject();
-            case "ui.play_previous":
-                await activeViewModel.PlayPreviousAsync();
-                return EmptyObject();
-            case "ui.set_volume":
-            {
-                var volume = ReadNumber(args, "volume") ?? throw new InvalidOperationException("volume 无效");
-                if (volume < 0 || volume > 1)
-                {
-                    throw new InvalidOperationException("volume 超出范围");
-                }
-
-                await activeViewModel.SetVolumePersistedAsync(volume);
-                return EmptyObject();
-            }
-
-            default:
-                throw new InvalidOperationException($"命令不在白名单：{command}");
-        }
+        var detail = vm.CurrentTrackDetail;
+        var title = !string.IsNullOrWhiteSpace(detail?.Title) ? detail.Title : vm.PlaybackTitle;
+        var artist = !string.IsNullOrWhiteSpace(detail?.Artist) ? detail.Artist : vm.PlaybackArtist;
+        var artists = detail?.Artists is { Count: > 0 } list
+            ? list
+            : !string.IsNullOrWhiteSpace(artist) ? new[] { artist } : Array.Empty<string>();
+        var artwork = !string.IsNullOrWhiteSpace(detail?.Artwork) ? detail.Artwork : vm.PlaybackArtwork;
+        SetMetadata(title, artist, artists, vm.CanNavigateLocalMetadata, artwork, animateCover: false);
     }
 
-    private async Task<JsonElement> SendToHostAsync(string command, object? args)
+    private async Task LoadTrackAndLyricsAsync(string trackId, double positionSeconds, bool animateCoverSwap)
     {
-        using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("ImmersiveOverlayView.xaml.SendToHostAsync");
-        viewModel ??= MainViewModel.Active;
-        var client = viewModel?.HostClientForBridge ?? throw new InvalidOperationException("播放核心未连接");
-        return (await client.SendAsync(command, args, CancellationToken.None)).Clone();
-    }
-
-    private static JsonElement BuildWebTrackDetail(JsonElement track)
-    {
-        if (track.ValueKind != JsonValueKind.Object)
-        {
-            return JsonSerializer.SerializeToElement<object?>(null);
-        }
-
-        return JsonSerializer.SerializeToElement(new { id = ReadString(track, "id"), displayTitle = ReadString(track, "displayTitle"), title = ReadString(track, "title"), artist = ReadString(track, "artist"), album = ReadString(track, "album"), artwork = ResolveArtworkForWeb(ReadString(track, "artwork")), });
-    }
-
-    private static string? ResolveArtworkForWeb(string? artwork)
-    {
-        if (string.IsNullOrWhiteSpace(artwork))
-        {
-            return null;
-        }
-
-        if (artwork.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
-        {
-            return artwork;
-        }
+        var vm = viewModel ?? MainViewModel.Active;
+        if (vm is null) return;
+        var token = ++trackRequestToken;
 
         try
         {
-            var info = new FileInfo(artwork);
-            if (!info.Exists || info.Length > MaxArtworkBytes)
+            if (vm.UsesCurrentPlaybackPresentation(trackId))
             {
-                return null;
+                ApplyCurrentMetadataFromViewModel();
+            }
+            else if (vm.HostClientForBridge is { } client)
+            {
+                var track = await client.SendAsync("desktop_catalog_get_track", new { trackId, includeArtwork = true }, CancellationToken.None);
+                if (closed || !presentationActive || token != trackRequestToken || activeTrackId != trackId) return;
+                if (track.ValueKind == JsonValueKind.Object)
+                {
+                    var title = ReadString(track, "displayTitle") ?? ReadString(track, "title") ?? string.Empty;
+                    var artist = ReadString(track, "artist") ?? string.Empty;
+                    var artists = CatalogNames.ReadArtists(track);
+                    var artwork = ReadString(track, "artwork");
+                    SetMetadata(title, artist, artists, vm.CanNavigateLocalMetadata, artwork, animateCoverSwap);
+                }
+            }
+        }
+        catch (Exception error)
+        {
+            if (closed || token != trackRequestToken) return;
+            PreviewLog.Write($"immersive track load failed: {error.GetType().Name}: {error.Message}");
+        }
+
+        await LoadLyricsAsync(trackId, positionSeconds, key: null);
+    }
+
+    private async Task LoadLyricsAsync(string trackId, double positionSeconds, string? key)
+    {
+        var vm = viewModel ?? MainViewModel.Active;
+        if (vm is null || !presentationActive) return;
+        if (key is not null && key == appliedLyricsKey) return;
+        var token = ++lyricsRequestToken;
+
+        try
+        {
+            var resolved = await vm.ResolvePlaybackLyricsAsync(trackId, positionSeconds);
+            if (closed || !presentationActive || token != lyricsRequestToken || activeTrackId != trackId) return;
+            if (key is not null) appliedLyricsKey = key;
+
+            var reason = ReadString(resolved, "reason");
+            var source = ReadString(resolved, "source");
+            var offsetMs = resolved.ValueKind == JsonValueKind.Object && resolved.TryGetProperty("playbackOffsetMs", out var offEl) && offEl.TryGetInt64(out var offVal) ? offVal : 0L;
+            var rawLines = resolved.ValueKind == JsonValueKind.Object && resolved.TryGetProperty("lines", out var linesEl)
+                ? LyricHostPayload.ParseLines(linesEl)
+                : Array.Empty<LyricTimeline.InputLine>();
+            var displayLines = LyricTimeline.CreateDisplayLines(rawLines, disableBilingualGrouping: source == "sidecar-ttml");
+
+            if (offsetMs != 0 && displayLines.Count > 0)
+            {
+                var shiftSec = offsetMs / 1000.0;
+                displayLines = displayLines.Select(line => line with
+                {
+                    StartSeconds = line.StartSeconds is { } s ? Math.Max(0, s + shiftSec) : null,
+                    EndSeconds = line.EndSeconds is { } e ? Math.Max((line.StartSeconds ?? 0) + shiftSec, e + shiftSec) : null,
+                    Words = line.Words.Count == 0
+                        ? line.Words
+                        : line.Words.Select(w => new LyricTimeline.Word(
+                            w.Text,
+                            w.StartSeconds is { } ws ? Math.Max(0, ws + shiftSec) : null,
+                            w.EndSeconds is { } we ? Math.Max(0, we + shiftSec) : null)).ToArray(),
+                }).ToArray();
             }
 
-            var extension = info.Extension.TrimStart('.').ToLowerInvariant();
-            var mimeType = extension switch
-            {
-                "png" => "image/png",
-                "gif" => "image/gif",
-                "webp" => "image/webp",
-                "bmp" => "image/bmp",
-                _ => "image/jpeg",
-            };
-            var payload = Convert.ToBase64String(File.ReadAllBytes(info.FullName));
-            return $"data:{mimeType};base64,{payload}";
+            SetHasLyrics(displayLines.Count > 0);
+            LyricsView.SetLyrics(displayLines, LyricTimeline.ToMs(CurrentPlaybackSeconds()));
+            SyncPlaybackClockMode();
+            StageNoticeText.Text = string.Empty;
+            StageNoticeText.Visibility = Visibility.Collapsed;
         }
         catch (Exception error)
         {
-            PreviewLog.Write($"immersive artwork failed: {error.GetType().Name}: {error.Message}");
-            return null;
+            if (closed || token != lyricsRequestToken || activeTrackId != trackId) return;
+            if (key is not null) appliedLyricsKey = key;
+            SetHasLyrics(false);
+            LyricsView.SetLyrics(Array.Empty<LyricTimeline.DisplayLine>(), 0);
+            SyncPlaybackClockMode();
+            PreviewLog.Write($"immersive lyrics load failed: {error.GetType().Name}: {error.Message}");
         }
     }
 
-    private void Respond(long id, JsonElement? result, string? error)
+    private void SetHasLyrics(bool present)
     {
-        using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("ImmersiveOverlayView.xaml.Respond");
-        if (closed || Web.CoreWebView2 is null)
-        {
-            return;
-        }
-
-        var payload = result.HasValue ? JsonSerializer.Serialize(new { id, result = result.Value }) : JsonSerializer.Serialize(new { id, error = new { code = "bridge-failed", message = error ?? "桥接失败" } });
-        Web.CoreWebView2.PostWebMessageAsJson(payload);
+        if (hasLyrics == present) return;
+        hasLyrics = present;
+        LyricsStageHost.Visibility = present ? Visibility.Visible : Visibility.Collapsed;
+        UpdateResponsiveStageLayout(animateShift: presentationActive);
+        SyncPlaybackClockMode();
     }
 
-    private static JsonElement EmptyObject() => JsonSerializer.SerializeToElement(new { });
-    private static string? ReadString(JsonElement element, string field) => element.ValueKind == JsonValueKind.Object && element.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
-    private static double? ReadNumber(JsonElement element, string field) => element.ValueKind == JsonValueKind.Object && element.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.Number ? value.GetDouble() : null;
-    private static bool? ReadBool(JsonElement element, string field) => element.ValueKind == JsonValueKind.Object && element.TryGetProperty(field, out var value) ? value.ValueKind switch
-    {
-        JsonValueKind.True => true,
-        JsonValueKind.False => false,
-        _ => null,
-    } : null;
-    /// <summary>Entry motion for the immersive page (old staged enter animation).</summary>
-    public void NotifyWebEnter()
-    {
-        using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("ImmersiveOverlayView.xaml.NotifyWebEnter");
-        presentationActive = true;
-        ApplyMemoryTarget();
-        if (pageReady)
-            PostEvent("web.enter");
-    }
+    private static string? ReadString(JsonElement el, string field) =>
+        el.ValueKind == JsonValueKind.Object && el.TryGetProperty(field, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 
-    /// <summary>Exit motion: the page plays its leave animation before the overlay fades.</summary>
-    public void NotifyWebExit()
-    {
-        using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("ImmersiveOverlayView.xaml.NotifyWebExit");
-        presentationActive = false;
-        ApplyMemoryTarget();
-        if (pageReady)
-            PostEvent("web.exit");
-    }
-
-    private bool taskbarHidden;
-    public void SetTaskbarHidden(bool hidden)
-    {
-        using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("ImmersiveOverlayView.xaml.SetTaskbarHidden");
-        taskbarHidden = hidden;
-        PostEvent("web.taskbar", new { hidden });
-    }
-
-    private void PostEvent(string name)
-    {
-        using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("ImmersiveOverlayView.xaml.PostEvent");
-        try
-        {
-            Web.CoreWebView2?.PostWebMessageAsJson(JsonSerializer.Serialize(new { @event = name, data = new { } }));
-        }
-        catch (Exception error)
-        {
-            PreviewLog.Write($"immersive event post failed: {error.GetType().Name}: {error.Message}");
-        }
-    }
-
-    private void PostEvent(string name, object data)
-    {
-        using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("ImmersiveOverlayView.xaml.PostEvent");
-        try
-        {
-            Web.CoreWebView2?.PostWebMessageAsJson(JsonSerializer.Serialize(new { @event = name, data }));
-        }
-        catch (Exception error)
-        {
-            PreviewLog.Write($"immersive event post failed: {error.GetType().Name}: {error.Message}");
-        }
-    }
-
-    internal async Task ReleaseAsync()
-    {
-        if (closed)
-            return;
-        OnClosedCleanup();
-        // Closing while EnsureCoreWebView2Async is pending can create a controller
-        // after Close has already returned. Keep the control attached until that
-        // operation settles, then close before XAML unload tears down its state.
-        await initialization;
-        Web.Close();
-    }
+    private static double? ReadDouble(JsonElement el, string field) =>
+        el.ValueKind == JsonValueKind.Object && el.TryGetProperty(field, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetDouble(out var n) ? n : null;
 
     private void OnClosedCleanup()
     {
-        using var __perf = OFPlayer.WinUI.Core.Diagnostics.PerformanceTrace.Begin("ImmersiveOverlayView.xaml.OnClosedCleanup");
+        if (closed) return;
         closed = true;
+        presentationActive = false;
+        footerHideTimer.Stop();
+        playbackClockTimer.Stop();
+        idleReleaseTimer.Stop();
+        artworkHostVisual.StopAnimation("Translation");
+        artworkLoadCts?.Cancel();
+        artworkLoadCts?.Dispose();
+        artworkLoadCts = null;
+        ElementCompositionPreview.SetElementChildVisual(ArtworkShadowHost, null);
+        artworkShadowVisual?.Dispose();
+        artworkShadowVisual = null;
+        SetPlaybackClockLoop(false);
         Localization.LanguageChanged -= OnLanguageChanged;
         PlaybackEventRelay.PlaybackChanged -= OnPlaybackEvent;
-        if (lyricsRelayTarget is not null)
+        if (attachedViewModel is not null)
         {
-            lyricsRelayTarget.LyricsChanged -= OnLyricsChanged;
-            lyricsRelayTarget.PropertyChanged -= OnTrackMetadataChanged;
-            lyricsRelayTarget = null;
+            attachedViewModel.LyricsChanged -= OnLyricsChanged;
+            attachedViewModel.PropertyChanged -= OnViewModelPropertyChanged;
+            attachedViewModel = null;
         }
-    // Do not touch the WebView here. During XAML unload the control is already
-    // in its destroy sequence and calling CoreWebView2/.Stop() throws 0x8007139F
-    // ("state not valid for the requested operation", seen on every exit). The
-    // control and its browser process are released with the window; unhooking
-    // the relay above is all this cleanup needs.
+        backdrop.Dispose();
     }
 }

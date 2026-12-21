@@ -12,7 +12,7 @@ public sealed record StdioHostOptions
     /// <summary>Explicit data root passed to the host via --data-root (required by the host).</summary>
     public required string DataRoot { get; init; }
 
-    /// <summary>Extra CLI arguments (e.g. --allow-formal-data-root). Not used by the preview.</summary>
+    /// <summary>Additional arguments supported by the Community host.</summary>
     public IReadOnlyList<string> ExtraArguments { get; init; } = Array.Empty<string>();
 }
 
@@ -63,7 +63,7 @@ public sealed class StdioHostTransport : INativeHostTransport
         if (!File.Exists(options.ExecutablePath))
         {
             throw new FileNotFoundException(
-                $"The native host executable was not found at '{options.ExecutablePath}'. Build it with: cargo build --bin ofplayer-native-host.",
+                $"The native host executable was not found at '{options.ExecutablePath}'. Build it with: cargo build --bin ofplayer-community-host.",
                 options.ExecutablePath);
         }
 
@@ -114,6 +114,7 @@ public sealed class StdioHostTransport : INativeHostTransport
             await writeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var target = process;
             if (target is null || target.HasExited)
                 throw new IOException("The native host process is not running.");

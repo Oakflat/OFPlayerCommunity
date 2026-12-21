@@ -44,22 +44,22 @@ The interface has been rebuilt for this generation of Community. The library, pl
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <b>Immersive playback</b><br>
-      <sub>An album-art backdrop with synced lyrics. The page is built from the Vue sources in this repository's <code>web/</code> folder and runs in WebView2.</sub>
+      <b>Pure-native immersive playback</b><br>
+      <sub>D3D11/HLSL fluid backdrop shaders and synced lyrics built natively in WinUI 3, with edge-to-edge full screen and zero WebView2 runtime.</sub>
     </td>
     <td width="50%" valign="top">
-      <b>Desktop Lyric Capsule</b><br>
-      <sub>Lyrics that float on your desktop, with appearance options in Settings.</sub>
+      <b>Native desktop Lyric Capsule</b><br>
+      <sub>A pure-native floating lyric overlay with position lock, live spectrum bars, and appearance customization in Settings.</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <b>Light and dark</b><br>
-      <sub>Light and dark themes, with the current album art available as a backdrop.</sub>
+      <b>Dynamic backdrops &amp; Winter theme</b><br>
+      <sub>Light and dark themes, D3D11 album-art blur and deep acrylic backdrops, plus seasonal Winter festive accents.</sub>
     </td>
     <td width="50%" valign="top">
-      <b>System tray</b><br>
-      <sub>The main client's tray menu, minimize to tray and configurable close behavior.</sub>
+      <b>Scraper, Music Tools &amp; system tray</b><br>
+      <sub>Local multi-source metadata scraper, standalone Music Tools, opened-file player, taskbar cover preview, and main-client tray controls.</sub>
     </td>
   </tr>
 </table>
@@ -77,10 +77,10 @@ The interface has been rebuilt for this generation of Community. The library, pl
 
 <table>
   <tr><th width="180" align="left">Area</th><th align="left">What's supported</th></tr>
-  <tr><td><b>Local music</b></td><td>File and folder import, album and artist browsing, search and filters, playlists, favorites, play history, queue editing and reordering, synced lyrics, cover art and track details, output device selection</td></tr>
-  <tr><td><b>Playback interface</b></td><td>Main playback bar, immersive playback, desktop Lyric Capsule, themes and album-art backdrops, tray and close-behavior settings</td></tr>
+  <tr><td><b>Local music</b></td><td>Parallel fast indexing, album year &amp; artist browsing, audio metadata overview, search and filters, unlimited local libraries &amp; playlists, favorites, M3U import, listening stats calendar, queue editing &amp; reordering, TTML/LRC synced lyrics with offset writeback, multi-engine audio output (Default/WASAPI/XAudio2/DSD) &amp; signal path inspection</td></tr>
+  <tr><td><b>Playback &amp; tools</b></td><td>Main playback bar, pure-native D3D11 immersive playback &amp; Lyric Capsule, D3D11 dynamic backdrops, local metadata scraper, standalone Music Tools, standalone opened-file player, taskbar cover preview, tray and close-behavior settings</td></tr>
   <tr><td><b>Third-party libraries</b></td><td>User-configured WebDAV and Navidrome/Subsonic: connection management, browsing, and download-and-cache playback</td></tr>
-  <tr><td><b>Local video</b></td><td>Local video playback, external and embedded subtitles, playback speed, full-screen immersive playback, automatic resume</td></tr>
+  <tr><td><b>Local video</b></td><td>Local video playback, external and embedded subtitles (with UTF-8/BOM normalization, timing offset, styling &amp; cue search), playback speed, A–B loop, frame stepping, frame capture, edge-to-edge full screen, automatic resume</td></tr>
 </table>
 
 > [!NOTE]
@@ -93,15 +93,15 @@ The interface has been rebuilt for this generation of Community. The library, pl
 
 ```mermaid
 flowchart LR
-    UI["WinUI 3 interface<br/>Library · Playback bar · Lyrics · Queue · Tray"]
-    Web["Vue + WebView2<br/>Immersive playback · Lyric Capsule"]
+    UI["Pure-native WinUI 3 + D3D11<br/>Library · Playback bar · Immersive · Capsule · Tools"]
     Video["Windows Media<br/>Local video"]
-    Host["Rust host<br/>Playback sessions"]
-    Core["Rust core<br/>Audio · Library · Lyrics · Media libraries"]
+    Tools["Rust worker<br/>music-tools"]
+    Host["Rust host<br/>Playback sessions · Audio engine · Scraper"]
+    Core["Rust core<br/>Audio · Fast index · Lyrics · Media libraries"]
 
     UI -- Local IPC --> Host
     Host --> Core
-    UI --> Web
+    UI --> Tools
     UI --> Video
 ```
 
@@ -113,12 +113,13 @@ The native host owns music playback state. Video plays inside the WinUI process:
 
 | Path | Responsibility |
 | :--- | :--- |
-| `crates/community-core` | Local audio, library, lyrics, import, third-party media libraries and legacy data migration |
-| `crates/community-host` | Music playback sessions and local inter-process communication |
-| `src-winui/OFPlayer.Community` | WinUI interface and system media controls |
+| `crates/community-core` | Local audio engine, fast indexing, library, lyrics, import, metadata scraper service, third-party media libraries and legacy data migration |
+| `crates/community-host` | Music playback sessions, live audio metering and local inter-process communication |
+| `crates/music-scraper` | Local multi-source music metadata, cover art and lyrics scraper |
+| `crates/music-tools` | Standalone local music tools worker (`ofplayer-music-tools.exe`) |
+| `src-winui/OFPlayer.Community` | Pure-native WinUI 3 interface, D3D11/HLSL immersive &amp; backdrops, system media controls and taskbar preview |
 | `src-winui/OFPlayer.Community.Presentation` | Presentation, protocol and interaction logic shared with the main player |
 | `src-winui/OFPlayer.WindowsMedia` | Windows local video backend |
-| `web` | Immersive playback and Lyric Capsule pages, built from source |
 | `src-winui/*.Tests`, `tests` | Managed tests, protocol tests, native process contracts and dependency boundary tests |
 
 </details>
@@ -135,14 +136,13 @@ Building requires **Windows**. Toolchain versions are pinned by `rust-toolchain.
 | Tool | Used for |
 | :--- | :--- |
 | PowerShell 7 | Running the build script |
-| Rustup | The Rust toolchain for the music core and host |
-| .NET SDK | Building the WinUI client |
-| Node.js and npm | Building the immersive page and Lyric Capsule |
+| Rustup | The Rust toolchain for the music core, host and tools worker |
+| .NET SDK | Building the pure-native WinUI client |
 | Visual Studio Build Tools | C++ x64 build tools and the Windows SDK |
 
 ### Build and run
 
-Open PowerShell 7 at the repository root to build the embedded pages, the Rust core and the WinUI client from source:
+Open PowerShell 7 at the repository root to build the Rust workspace and the pure-native WinUI client from source (no Node.js or WebView2 required):
 
 ```powershell
 git clone https://github.com/Oakflat/OFPlayerCommunity.git

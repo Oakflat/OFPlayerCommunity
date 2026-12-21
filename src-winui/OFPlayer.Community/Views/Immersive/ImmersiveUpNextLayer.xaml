@@ -1,0 +1,204 @@
+<UserControl
+    x:Class="OFPlayer_WinUI.Views.Immersive.ImmersiveUpNextLayer"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:immersive="using:OFPlayer_WinUI.Views.Immersive"
+    Background="Transparent"
+    SizeChanged="OnLayerSizeChanged">
+
+    <UserControl.Resources>
+        <FontFamily x:Key="UpNextLayerFont">Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI, Microsoft YaHei</FontFamily>
+        <FontFamily x:Key="UpNextLayerGlyphFont">Segoe Fluent Icons, Segoe MDL2 Assets</FontFamily>
+        <AcrylicBrush
+            x:Key="PeekGlassHoverLightBrush"
+            FallbackColor="#CCF2F4F8"
+            TintColor="#FFFFFF"
+            TintLuminosityOpacity="0.48"
+            TintOpacity="0.06" />
+        <AcrylicBrush
+            x:Key="PeekGlassOpenLightBrush"
+            FallbackColor="#D6F2F4F8"
+            TintColor="#FFFFFF"
+            TintLuminosityOpacity="0.54"
+            TintOpacity="0.08" />
+        <SolidColorBrush x:Key="PeekGlassRimLightBrush" Color="#59FFFFFF" />
+        <AcrylicBrush
+            x:Key="PeekGlassHoverDarkBrush"
+            FallbackColor="#CC1C1F26"
+            TintColor="#1E2128"
+            TintLuminosityOpacity="0.48"
+            TintOpacity="0.18" />
+        <AcrylicBrush
+            x:Key="PeekGlassOpenDarkBrush"
+            FallbackColor="#DC1C1F26"
+            TintColor="#1E2128"
+            TintLuminosityOpacity="0.54"
+            TintOpacity="0.22" />
+        <SolidColorBrush x:Key="PeekGlassRimDarkBrush" Color="#29FFFFFF" />
+    </UserControl.Resources>
+
+    <Grid x:Name="LayerRoot" Visibility="Collapsed">
+        <!-- Elevation shadow receiver behind both Acrylic card and Peek pill (never blurs into Acrylic interior) -->
+        <Grid x:Name="ShadowReceiver" IsHitTestVisible="False" />
+
+        <!-- Light-dismiss catcher behind the opened card -->
+        <Grid
+            x:Name="DismissCatcher"
+            Background="Transparent"
+            PointerPressed="OnDismissCatcherPressed"
+            Visibility="Collapsed" />
+
+        <!-- Frosted WinUI 3 Acrylic UpNext card -->
+        <Grid
+            x:Name="CardHost"
+            Width="360"
+            Height="360"
+            HorizontalAlignment="Right"
+            VerticalAlignment="Bottom"
+            Visibility="Collapsed">
+            <immersive:ImmersiveUpNextPanel x:Name="Panel" />
+        </Grid>
+
+        <!-- Quiet bottom-right "Up next" peek pill -->
+        <Button
+            x:Name="PeekButton"
+            Height="48"
+            Padding="0"
+            HorizontalAlignment="Right"
+            VerticalAlignment="Bottom"
+            Background="Transparent"
+            BorderThickness="0"
+            Click="OnPeekClicked"
+            PointerEntered="OnPeekPointerEntered"
+            PointerExited="OnPeekPointerExited">
+            <Button.Template>
+                <ControlTemplate TargetType="Button">
+                    <ContentPresenter Content="{TemplateBinding Content}" />
+                </ControlTemplate>
+            </Button.Template>
+
+            <Border
+                x:Name="PeekSurface"
+                Height="48"
+                Padding="8,0,12,0"
+                Background="Transparent"
+                BorderBrush="Transparent"
+                BorderThickness="1"
+                CornerRadius="12"
+                Opacity="0.88"
+                Translation="0,0,0">
+                <Border.Shadow>
+                    <ThemeShadow x:Name="PeekShadow" />
+                </Border.Shadow>
+                <Grid ColumnSpacing="10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <!-- Next track thumbnail or search icon -->
+                    <Border
+                        x:Name="PeekCoverHost"
+                        Grid.Column="0"
+                        Width="32"
+                        Height="32"
+                        VerticalAlignment="Center"
+                        Background="#14FFFFFF"
+                        CornerRadius="7">
+                        <Grid>
+                            <FontIcon
+                                x:Name="PeekFallbackIcon"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center"
+                                FontFamily="{StaticResource UpNextLayerGlyphFont}"
+                                FontSize="14"
+                                Foreground="#C7FFFFFF"
+                                Glyph="&#xE721;"
+                                IsTextScaleFactorEnabled="False" />
+                            <Image
+                                x:Name="PeekCoverImage"
+                                Width="32"
+                                Height="32"
+                                Stretch="UniformToFill"
+                                Visibility="Collapsed" />
+                        </Grid>
+                    </Border>
+
+                    <!-- Label + next track title/artist -->
+                    <StackPanel
+                        x:Name="PeekTextStack"
+                        Grid.Column="1"
+                        VerticalAlignment="Center"
+                        Spacing="1">
+                        <TextBlock
+                            x:Name="PeekLabelText"
+                            FontFamily="{StaticResource UpNextLayerFont}"
+                            FontSize="11"
+                            Foreground="#ADFFFFFF"
+                            IsTextScaleFactorEnabled="False"
+                            TextTrimming="CharacterEllipsis"
+                            TextWrapping="NoWrap" />
+                        <TextBlock
+                            x:Name="PeekTitleText"
+                            FontFamily="{StaticResource UpNextLayerFont}"
+                            FontSize="13"
+                            Foreground="#EBFFFFFF"
+                            IsTextScaleFactorEnabled="False"
+                            TextTrimming="CharacterEllipsis"
+                            TextWrapping="NoWrap"
+                            Visibility="Collapsed" />
+                    </StackPanel>
+
+                    <!-- Hover '/' hint + chevron -->
+                    <StackPanel
+                        Grid.Column="2"
+                        Margin="2,0,0,0"
+                        VerticalAlignment="Center"
+                        Orientation="Horizontal"
+                        Spacing="6">
+                        <Border
+                            x:Name="PeekKeyHint"
+                            MinWidth="18"
+                            Height="18"
+                            Padding="4,0"
+                            VerticalAlignment="Center"
+                            Background="#0FFFFFFF"
+                            BorderBrush="#2EFFFFFF"
+                            BorderThickness="1"
+                            CornerRadius="4"
+                            Visibility="Collapsed">
+                            <TextBlock
+                                x:Name="PeekKeyHintText"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center"
+                                FontFamily="{StaticResource UpNextLayerFont}"
+                                FontSize="10.5"
+                                Foreground="#CC17191E"
+                                IsTextScaleFactorEnabled="False"
+                                Text="/" />
+                        </Border>
+                        <FontIcon
+                            x:Name="PeekChevron"
+                            VerticalAlignment="Center"
+                            FontFamily="{StaticResource UpNextLayerGlyphFont}"
+                            FontSize="13"
+                            Foreground="#B8FFFFFF"
+                            Glyph="&#xE70E;"
+                            IsTextScaleFactorEnabled="False" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+        </Button>
+
+        <!-- Loaf cat riding on the peek pill or the opened card's top edge (GPU Composition Translation/Scale) -->
+        <Grid
+            x:Name="CatHost"
+            Width="100"
+            Height="76"
+            HorizontalAlignment="Right"
+            VerticalAlignment="Bottom">
+            <immersive:ImmersiveShelfCat x:Name="ShelfCat" />
+        </Grid>
+    </Grid>
+</UserControl>

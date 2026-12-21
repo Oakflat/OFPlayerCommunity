@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Media;
 
 namespace OFPlayer_WinUI.Views;
+
 /// <summary>
 /// Shared motion vocabulary for the shell. A transition either runs one of these
 /// curves to its end or is applied instantly; nothing animates and then snaps.
@@ -17,11 +18,18 @@ internal static class Motion
     public const double NormalMs = 250;
     public const double SlowMs = 333;
     public const double ExitMs = 150;
+
     /// <summary>Entering / settling: moves immediately, lands with a long soft tail.</summary>
     public static readonly Vector4 Decelerate = new(0.1f, 0.9f, 0.2f, 1f);
+
     /// <summary>Leaving: holds briefly, then clears out of the way.</summary>
     public static readonly Vector4 Accelerate = new(0.7f, 0f, 1f, 0.5f);
+
+    /// <summary>Immediate dismissal after a direct action: fades right away with no initial hold.</summary>
+    public static readonly Vector4 QuickExit = new(0f, 0f, 0.2f, 1f);
+
     private static readonly Windows.UI.ViewManagement.UISettings uiSettings = new();
+
     /// <summary>Follows the Windows "Animation effects" setting.</summary>
     public static bool Enabled => uiSettings.AnimationsEnabled;
 
@@ -31,12 +39,14 @@ internal static class Motion
     }
 
     private static readonly ConditionalWeakTable<UIElement, State> states = new();
+
     /// <summary>
     /// Makes an element visible and fades it in, optionally gliding from an offset.
     /// A hidden element starts from transparent; one mid-way through a hide
     /// reverses from where it is.
     /// </summary>
-    public static void Show(UIElement element, float offsetX = 0, float offsetY = 0, double durationMs = NormalMs, double delayMs = 0, bool restart = false)
+    public static void Show(UIElement element, float offsetX = 0, float offsetY = 0,
+        double durationMs = NormalMs, double delayMs = 0, bool restart = false)
     {
         var state = states.GetOrCreateValue(element);
         state.Revision++;
@@ -56,19 +66,17 @@ internal static class Motion
         var compositor = visual.Compositor;
         var easing = Ease(compositor, Decelerate);
         var opacity = compositor.CreateScalarKeyFrameAnimation();
-        if (fromHidden)
-            opacity.InsertKeyFrame(0, 0);
-        else
-            opacity.InsertExpressionKeyFrame(0, "this.StartingValue");
+        if (fromHidden) opacity.InsertKeyFrame(0, 0);
+        else opacity.InsertExpressionKeyFrame(0, "this.StartingValue");
         opacity.InsertKeyFrame(1, 1, easing);
         opacity.Duration = TimeSpan.FromMilliseconds(durationMs);
+
         var translation = compositor.CreateVector3KeyFrameAnimation();
-        if (fromHidden)
-            translation.InsertKeyFrame(0, new Vector3(offsetX, offsetY, 0));
-        else
-            translation.InsertExpressionKeyFrame(0, "this.StartingValue");
+        if (fromHidden) translation.InsertKeyFrame(0, new Vector3(offsetX, offsetY, 0));
+        else translation.InsertExpressionKeyFrame(0, "this.StartingValue");
         translation.InsertKeyFrame(1, Vector3.Zero, easing);
         translation.Duration = opacity.Duration;
+
         if (delayMs > 0)
         {
             opacity.DelayTime = translation.DelayTime = TimeSpan.FromMilliseconds(delayMs);
@@ -81,21 +89,21 @@ internal static class Motion
 
     /// <summary>
     /// Fades an element out, optionally drifting toward an offset. By default it is
-    /// collapsed once the fade has finished; <paramref name = "completed"/> runs only if
+    /// collapsed once the fade has finished; <paramref name="completed"/> runs only if
     /// no later Show/Hide superseded this one.
     /// </summary>
-    public static void Hide(UIElement element, float offsetX = 0, float offsetY = 0, double durationMs = ExitMs, bool collapse = true, Action? completed = null)
+    public static void Hide(UIElement element, float offsetX = 0, float offsetY = 0,
+        double durationMs = ExitMs, bool collapse = true, Action? completed = null)
     {
         var state = states.GetOrCreateValue(element);
         var revision = ++state.Revision;
         var visual = ElementCompositionPreview.GetElementVisual(element);
         ElementCompositionPreview.SetIsTranslationEnabled(element, true);
+
         void Finish()
         {
-            if (state.Revision != revision)
-                return;
-            if (collapse)
-                element.Visibility = Visibility.Collapsed;
+            if (state.Revision != revision) return;
+            if (collapse) element.Visibility = Visibility.Collapsed;
             visual.Opacity = 0;
             visual.Properties.InsertVector3("Translation", Vector3.Zero);
             completed?.Invoke();
@@ -130,6 +138,55 @@ internal static class Motion
         };
     }
 
+    /// <summary>
+    /// Fades an element out immediately (no initial hold) so action-triggered dismissals feel crisp.
+    /// </summary>
+    public static void DismissQuick(UIElement element, float offsetX = 0, float offsetY = 4,
+        double durationMs = 135, bool collapse = true, Action? completed = null)
+    {
+        var state = states.GetOrCreateValue(element);
+        var revision = ++state.Revision;
+        var visual = ElementCompositionPreview.GetElementVisual(element);
+        ElementCompositionPreview.SetIsTranslationEnabled(element, true);
+
+        void Finish()
+        {
+            if (state.Revision != revision) return;
+            if (collapse) element.Visibility = Visibility.Collapsed;
+            visual.Opacity = 0;
+            visual.Properties.InsertVector3("Translation", Vector3.Zero);
+            completed?.Invoke();
+        }
+
+        if (!Enabled || element.Visibility != Visibility.Visible)
+        {
+            visual.StopAnimation("Opacity");
+            visual.StopAnimation("Translation");
+            Finish();
+            return;
+        }
+
+        var compositor = visual.Compositor;
+        var easing = Ease(compositor, QuickExit);
+        var batch = compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
+        var opacity = compositor.CreateScalarKeyFrameAnimation();
+        opacity.InsertExpressionKeyFrame(0, "this.StartingValue");
+        opacity.InsertKeyFrame(1, 0, easing);
+        opacity.Duration = TimeSpan.FromMilliseconds(durationMs);
+        var translation = compositor.CreateVector3KeyFrameAnimation();
+        translation.InsertExpressionKeyFrame(0, "this.StartingValue");
+        translation.InsertKeyFrame(1, new Vector3(offsetX, offsetY, 0), easing);
+        translation.Duration = opacity.Duration;
+        visual.StartAnimation("Opacity", opacity);
+        visual.StartAnimation("Translation", translation);
+        batch.End();
+        batch.Completed += (_, _) =>
+        {
+            batch.Dispose();
+            Finish();
+        };
+    }
+
     /// <summary>Sets the composition opacity without animating (e.g. a warm, invisible surface).</summary>
     public static void SetOpacity(UIElement element, float opacity)
     {
@@ -140,6 +197,7 @@ internal static class Motion
     }
 
     private static readonly ConditionalWeakTable<UIElement, Microsoft.UI.Xaml.Media.Animation.Storyboard> opacityStoryboards = new();
+
     /// <summary>
     /// Eases the XAML Opacity property. For elements owned by NavigationView and similar
     /// hosts, whose visuals must not be touched through composition.
@@ -154,20 +212,20 @@ internal static class Motion
             element.Opacity = current;
             opacityStoryboards.Remove(element);
         }
-
         if (!Enabled || Math.Abs(element.Opacity - opacity) < 0.001)
         {
             element.Opacity = opacity;
             return;
         }
-
         var animation = new Microsoft.UI.Xaml.Media.Animation.DoubleAnimation
         {
             To = opacity,
             Duration = new Duration(TimeSpan.FromMilliseconds(durationMs)),
             EasingFunction = new Microsoft.UI.Xaml.Media.Animation.CubicEase
             {
-                EasingMode = opacity > element.Opacity ? Microsoft.UI.Xaml.Media.Animation.EasingMode.EaseOut : Microsoft.UI.Xaml.Media.Animation.EasingMode.EaseIn,
+                EasingMode = opacity > element.Opacity
+                    ? Microsoft.UI.Xaml.Media.Animation.EasingMode.EaseOut
+                    : Microsoft.UI.Xaml.Media.Animation.EasingMode.EaseIn,
             },
         };
         Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTarget(animation, element);
@@ -176,8 +234,7 @@ internal static class Motion
         storyboard.Children.Add(animation);
         storyboard.Completed += (_, _) =>
         {
-            if (!opacityStoryboards.TryGetValue(element, out var active) || !ReferenceEquals(active, storyboard))
-                return;
+            if (!opacityStoryboards.TryGetValue(element, out var active) || !ReferenceEquals(active, storyboard)) return;
             storyboard.Stop();
             element.Opacity = opacity;
             opacityStoryboards.Remove(element);
@@ -196,7 +253,6 @@ internal static class Motion
             visual.Opacity = 1;
             return;
         }
-
         var compositor = visual.Compositor;
         var opacity = compositor.CreateScalarKeyFrameAnimation();
         opacity.InsertKeyFrame(0, 0);
@@ -213,24 +269,21 @@ internal static class Motion
         visual.Opacity = 1;
     }
 
-    public static CubicBezierEasingFunction Ease(Compositor compositor, Vector4 curve) => compositor.CreateCubicBezierEasingFunction(new Vector2(curve.X, curve.Y), new Vector2(curve.Z, curve.W));
-    /// <summary>Samples a cubic-bezier timing curve at time fraction <paramref name = "x"/>.</summary>
+    public static CubicBezierEasingFunction Ease(Compositor compositor, Vector4 curve) =>
+        compositor.CreateCubicBezierEasingFunction(new Vector2(curve.X, curve.Y), new Vector2(curve.Z, curve.W));
+
+    /// <summary>Samples a cubic-bezier timing curve at time fraction <paramref name="x"/>.</summary>
     public static double Evaluate(Vector4 curve, double x)
     {
-        if (x <= 0)
-            return 0;
-        if (x >= 1)
-            return 1;
+        if (x <= 0) return 0;
+        if (x >= 1) return 1;
         double lower = 0, upper = 1, t = x;
         for (var iteration = 0; iteration < 24; iteration++)
         {
             t = (lower + upper) / 2;
-            if (Bezier(curve.X, curve.Z, t) < x)
-                lower = t;
-            else
-                upper = t;
+            if (Bezier(curve.X, curve.Z, t) < x) lower = t;
+            else upper = t;
         }
-
         return Bezier(curve.Y, curve.W, t);
     }
 
@@ -256,6 +309,7 @@ internal sealed class FrameTimeline
     private long started;
     private bool running;
     private Action? completed;
+
     public FrameTimeline(double initial, Action<double> apply)
     {
         Value = initial;
@@ -263,7 +317,9 @@ internal sealed class FrameTimeline
     }
 
     public double Value { get; private set; }
+
     public double Target => running ? to : Value;
+
     public bool IsRunning => running;
 
     public void AnimateTo(double target, double durationMs, System.Numerics.Vector4 curve, Action? onCompleted = null)
@@ -280,13 +336,12 @@ internal sealed class FrameTimeline
         this.durationMs = durationMs;
         this.curve = curve;
         started = System.Diagnostics.Stopwatch.GetTimestamp();
-        if (running)
-            return;
+        if (running) return;
         running = true;
         CompositionTarget.Rendering += OnRendering;
     }
 
-    /// <summary>Applies <paramref name = "target"/> immediately and completes any pending callback.</summary>
+    /// <summary>Applies <paramref name="target"/> immediately and completes any pending callback.</summary>
     public void Jump(double target)
     {
         Stop();
@@ -309,8 +364,7 @@ internal sealed class FrameTimeline
     /// <summary>Stops where it is without running the completion callback.</summary>
     public void Stop()
     {
-        if (!running)
-            return;
+        if (!running) return;
         running = false;
         CompositionTarget.Rendering -= OnRendering;
     }
@@ -324,7 +378,6 @@ internal sealed class FrameTimeline
             Jump(to);
             return;
         }
-
         Value = from + (to - from) * Motion.Evaluate(curve, progress);
         apply(Value);
     }

@@ -1,4 +1,6 @@
+using System.Runtime.InteropServices.WindowsRuntime;
 using Windows.Media.Core;
+using Windows.Storage.Streams;
 using Windows.UI;
 
 namespace OFPlayer.WindowsMedia;
@@ -9,6 +11,22 @@ public sealed record VideoSubtitleExportSnapshot(long Generation, string VideoPa
 
 public sealed partial class WindowsVideoBackend
 {
+    private static async Task<IRandomAccessStream> OpenNormalizedSubtitleStreamAsync(string filePath)
+    {
+        var bytes = await SubtitleTextFile.ReadAsync(filePath);
+        var normalized = SubtitleTextEncoding.NormalizeToUtf8WithBom(bytes);
+        var stream = new InMemoryRandomAccessStream();
+        try {
+            await stream.WriteAsync(normalized.AsBuffer());
+            stream.Seek(0);
+            return stream;
+        }
+        catch {
+            stream.Dispose();
+            throw;
+        }
+    }
+
     private sealed record CueLook(TimedTextCue Cue, TimedTextStyle? Style, TimedTextRegion? Region);
     private sealed record CueTiming(TimedTextCue Cue, TimeSpan Start, TimeSpan Duration);
     private sealed class SubtitleStyleState(CueLook[] originals)
@@ -111,7 +129,7 @@ public sealed partial class WindowsVideoBackend
         if (!failed) return;
         if (active is { } scope && SelectedSubtitle(scope) is { } selected) scope.SubtitleStyles.Remove(selected);
         state.Applied = null;
-        throw new InvalidOperationException("字幕外观恢复失败；已关闭该轨道外观编辑，请重新载入外挂字幕。");
+        throw new InvalidOperationException("未能恢复原字幕样式，请重新加载外部字幕。");
     }
 
     private void ApplySubtitleStyle(VideoSubtitleAppearance appearance)
@@ -121,7 +139,7 @@ public sealed partial class WindowsVideoBackend
         var selected = SelectedSubtitle(scope)!;
         if (selected.Cues.Count != state.VisibleCues.Length) {
             scope.SubtitleStyles.Remove(selected);
-            throw new NotSupportedException("字幕内容已动态变化，已关闭外观编辑能力。");
+            throw new NotSupportedException("字幕内容已发生变化，暂无法继续调整样式。");
         }
         var before = state.Originals.Select(look => SnapshotLook(look.Cue)).ToArray();
         try {
@@ -133,11 +151,18 @@ public sealed partial class WindowsVideoBackend
                 style.OutlineColor = Color.FromArgb(255,0,0,0);
                 style.OutlineThickness = new TimedTextDouble { Value = .15, Unit = TimedTextUnit.Percentage };
                 style.LineAlignment = TimedTextLineAlignment.Center;
-                var height = Math.Clamp(12 * appearance.FontScale, 12, 30);
+                var height = Math.Clamp(24 * appearance.FontScale, 20, 44);
                 var region = original.Region is { } savedRegion ? CopyRegion(savedRegion) : new TimedTextRegion();
-                region.Position = new TimedTextPoint { X=5, Y=Math.Clamp(appearance.VerticalPosition-height/2,0,100-height), Unit=TimedTextUnit.Percentage };
-                region.Extent = new TimedTextSize { Width=90, Height=height, Unit=TimedTextUnit.Percentage };
-                region.DisplayAlignment = TimedTextDisplayAlignment.Center;
+                var position = appearance.VerticalPosition;
+                var (alignment, y) = position switch {
+                    >= 70 => (TimedTextDisplayAlignment.After, Math.Clamp(position + 4, height, 96) - height),
+                    <= 30 => (TimedTextDisplayAlignment.Before, Math.Clamp(position - 4, 4, 100 - height)),
+                    _ => (TimedTextDisplayAlignment.Center, Math.Clamp(position - height / 2, 0, 100 - height))
+                };
+                region.Position = new TimedTextPoint { X = 5, Y = y, Unit = TimedTextUnit.Percentage };
+                region.Extent = new TimedTextSize { Width = 90, Height = height, Unit = TimedTextUnit.Percentage };
+                region.DisplayAlignment = alignment;
+                region.TextWrapping = TimedTextWrapping.Wrap;
                 region.IsOverflowClipped = false;
                 original.Cue.CueStyle = style;
                 original.Cue.CueRegion = region;
@@ -199,7 +224,7 @@ public sealed partial class WindowsVideoBackend
             }
             catch {
                 active!.SubtitleStyles.Remove(track);
-                throw new InvalidOperationException("字幕时序恢复失败，请重新加载外挂字幕后重试。");
+                throw new InvalidOperationException("未能调整字幕时间，请重新加载外部字幕后再试。");
             }
             throw;
         }
@@ -208,11 +233,11 @@ public sealed partial class WindowsVideoBackend
     public VideoSubtitleExportSnapshot CaptureSubtitleExport()
     {
         CheckThread();
-        var state = CurrentSubtitleStyle() ?? throw new NotSupportedException("请选择可读取的外挂纯文本字幕。");
+        var state = CurrentSubtitleStyle() ?? throw new NotSupportedException("请先选择可读取的外部文字字幕。");
         var scope = active!;
         var track = SelectedSubtitle(scope)!;
         if (!scope.ExternalFiles.TryGetValue(track, out var subtitlePath))
-            throw new NotSupportedException("目前仅支持导出外挂纯文本字幕。");
+            throw new NotSupportedException("目前仅支持导出外部文字字幕。");
         var offset = TimeSpan.FromSeconds(state.Delay);
         var cues = state.Times.Select(t => new VideoSubtitleExportCue(t.Start + offset,
             t.Start + t.Duration + offset, string.Join("\n", t.Cue.Lines.Select(line => line.Text)))).ToArray();
@@ -252,7 +277,7 @@ public sealed partial class WindowsVideoBackend
         SetSubtitleDelay(position - state.Times[index].Start.TotalSeconds);
     }
     private string SubtitleStyleNotice()
-        => CurrentSubtitleStyle() is { Applied: not null } ? "已覆盖当前外挂纯文本字幕外观；可恢复原样"
-            : CurrentSubtitleStyle() is not null ? "保留原样；修改控件后仅覆盖当前外挂纯文本字幕"
+        => CurrentSubtitleStyle() is { Applied: not null } ? "已套用自定义字幕样式；可随时恢复默认"
+            : CurrentSubtitleStyle() is not null ? "当前保持默认样式；调整后仅作用于当前外部文字字幕"
             : "外观调整适用于外挂的文字字幕；内嵌、图片和特效字幕保持原样";
 }

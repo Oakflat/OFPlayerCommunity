@@ -64,9 +64,6 @@ public sealed class NativeHostClient : IAsyncDisposable
     private int readLoopStarted;
     private long lateResponseCount;
     private long staleEventCount;
-    private Task? playbackOwnershipRelease;
-    private readonly object playbackOwnershipGate = new();
-    private Func<Task>? confirmPlaybackOwnershipRelease;
 
     public NativeHostClient(INativeHostTransport transport, NativeHostClientOptions? options = null)
     {
@@ -91,38 +88,9 @@ public sealed class NativeHostClient : IAsyncDisposable
     public event Action<NativeHostState>? StateChanged;
 
     public event Action<string>? LogLine;
-    /// <summary>Validated events before UI dispatch, for bounded retired-owner receipt observation.</summary>
+    /// <summary>Validated events before UI dispatch.</summary>
     public event Action<HostEvent>? EventReceived;
     public Func<CancellationToken, Task<IDisposable?>>? AcquirePlaybackStartLeaseAsync { get; set; }
-    public bool PlaybackOwnershipRetiring => Volatile.Read(ref playbackOwnershipRelease) is { IsCompletedSuccessfully: false };
-    /// <summary>Do not let a local playback mutation overtake a retired Together owner's restoration.</summary>
-    public void FencePlaybackUntil(Task release, Func<Task>? confirmRelease = null)
-    {
-        lock (playbackOwnershipGate) {
-            confirmPlaybackOwnershipRelease = confirmRelease;
-            Volatile.Write(ref playbackOwnershipRelease, release);
-        }
-    }
-    private async Task AwaitPlaybackOwnershipAsync(CancellationToken cancel)
-    {
-        var release = Volatile.Read(ref playbackOwnershipRelease);
-        if (release is null) return;
-        try { await release.WaitAsync(cancel).ConfigureAwait(false); }
-        catch (Exception) when (!cancel.IsCancellationRequested) {
-            Task confirmation;
-            lock (playbackOwnershipGate) {
-                // Only one confirmation for simultaneous local actions; never replay the room write.
-                if (!ReferenceEquals(release, playbackOwnershipRelease)) confirmation = playbackOwnershipRelease!;
-                else {
-                    if (confirmPlaybackOwnershipRelease is null) throw;
-                    confirmation = confirmPlaybackOwnershipRelease();
-                    Volatile.Write(ref playbackOwnershipRelease, confirmation);
-                }
-            }
-            await confirmation.WaitAsync(cancel).ConfigureAwait(false);
-        }
-    }
-    public Task ConfirmPlaybackOwnershipReleaseAsync(CancellationToken cancel) => AwaitPlaybackOwnershipAsync(cancel);
 
     /// <summary>Starts the transport and performs the versioned handshake.</summary>
     public async Task ConnectAsync(CancellationToken cancellationToken)
@@ -190,8 +158,6 @@ public sealed class NativeHostClient : IAsyncDisposable
         CancellationToken cancellationToken)
     {
         using var perf = Diagnostics.PerformanceTrace.Begin("rpc." + command);
-        if (command.StartsWith("playback_", StringComparison.Ordinal) && command is not ("playback_snapshot" or "playback_session_snapshot" or "playback_list_output_devices"))
-            await AwaitPlaybackOwnershipAsync(cancellationToken).ConfigureAwait(false);
         if (Volatile.Read(ref disposed) != 0)
         {
             throw new HostClosedException("The native host client was disposed.");
@@ -430,7 +396,7 @@ public sealed class NativeHostClient : IAsyncDisposable
             return;
         }
 
-        // Community v1 uses `ok` + `data`; keep the independent host envelope.
+        // Community v1 returns successful responses as ok + data.
         if (!response.TryGetProperty("ok", out var ok) || ok.ValueKind != JsonValueKind.True ||
             !response.TryGetProperty("data", out var result))
         {

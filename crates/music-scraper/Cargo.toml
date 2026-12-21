@@ -1,0 +1,15 @@
+[package]
+name = "music-scraper"
+version = "26.0.5"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+futures-util = "0.3"
+icu_normalizer = { version = "2.2", default-features = false, features = ["compiled_data"] }
+reqwest = { version = "0.13.2", default-features = false, features = ["json", "native-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "time", "sync"] }
+url = "2.5.8"

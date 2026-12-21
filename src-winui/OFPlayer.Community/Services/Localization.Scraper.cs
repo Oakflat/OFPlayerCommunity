@@ -1,0 +1,473 @@
+namespace OFPlayer_WinUI.Services;
+
+public static partial class Localization
+{
+    private static readonly Dictionary<string, (string En, string Zh, string Ja, string Fr, string De)> ScraperStrings = new()
+    {
+        ["settings"] = (
+            "Online music sources",
+            "在线音乐来源",
+            "オンライン音楽ソース",
+            "Sources musicales en ligne",
+            "Online-Musikquellen"),
+        ["settingsHint"] = (
+            "Choose providers for artist profiles, metadata, and lyrics.",
+            "选择用于艺术家资料、元数据和歌词的来源。",
+            "アーティスト情報、メタデータ、歌詞の取得元を選びます。",
+            "Choisissez les sources des profils, métadonnées et paroles.",
+            "Quellen für Künstlerprofile, Metadaten und Liedtexte auswählen."),
+        ["enabled"] = (
+            "Enable online metadata scraping",
+            "启用在线元数据搜刮",
+            "オンラインメタデータの取得を有効にする",
+            "Activer la recherche de métadonnées en ligne",
+            "Online-Metadatensuche aktivieren"),
+        ["autoFetch"] = (
+            "Auto-fetch artist portraits when browsing",
+            "浏览时自动获取艺术家肖像",
+            "閲覧時にアーティスト写真を自動取得する",
+            "Récupérer automatiquement les portraits en parcourant la bibliothèque",
+            "Künstlerporträts beim Durchsuchen automatisch abrufen"),
+        ["language"] = (
+            "Preferred biography language",
+            "简介首选语言",
+            "プロフィールの優先言語",
+            "Langue de biographie préférée",
+            "Bevorzugte Sprache für Biografien"),
+        ["auto"] = (
+            "App language",
+            "跟随应用",
+            "アプリの言語",
+            "Langue de l’application",
+            "App-Sprache"),
+        ["proxy"] = (
+            "Proxy",
+            "代理",
+            "プロキシ",
+            "Proxy",
+            "Proxy"),
+        ["system"] = (
+            "System",
+            "跟随系统",
+            "システム",
+            "Système",
+            "System"),
+        ["direct"] = (
+            "Direct",
+            "直连",
+            "直接接続",
+            "Accès direct",
+            "Direkt"),
+        ["custom"] = (
+            "Custom",
+            "自定义",
+            "カスタム",
+            "Personnalisé",
+            "Benutzerdefiniert"),
+        ["proxyUrl"] = (
+            "Custom proxy URL",
+            "自定义代理 URL",
+            "カスタムプロキシの URL",
+            "URL du proxy personnalisé",
+            "URL des benutzerdefinierten Proxys"),
+        ["proxyError"] = (
+            "The proxy URL is invalid. Check the address and try again.",
+            "代理 URL 无效，请检查地址后重试。",
+            "プロキシの URL が無効です。アドレスを確認して再試行してください。",
+            "L’URL du proxy est invalide. Vérifiez l’adresse et réessayez.",
+            "Die Proxy-URL ist ungültig. Prüfen Sie die Adresse und versuchen Sie es erneut."),
+        ["providers"] = (
+            "Providers",
+            "来源渠道",
+            "提供元",
+            "Fournisseurs",
+            "Anbieter"),
+        ["artist"] = (
+            "Artist",
+            "艺术家",
+            "アーティスト",
+            "Artiste",
+            "Künstler"),
+        ["cover"] = (
+            "Cover",
+            "封面",
+            "ジャケット",
+            "Pochette",
+            "Cover"),
+        ["metadata"] = (
+            "Metadata",
+            "元数据",
+            "メタデータ",
+            "Métadonnées",
+            "Metadaten"),
+        ["lyrics"] = (
+            "Lyrics",
+            "歌词",
+            "歌詞",
+            "Paroles",
+            "Liedtexte"),
+        ["free"] = (
+            "Free",
+            "免费",
+            "無料",
+            "Gratuit",
+            "Kostenlos"),
+        ["apiKey"] = (
+            "API key",
+            "API 密钥",
+            "API キー",
+            "Clé API",
+            "API-Schlüssel"),
+        ["clientId"] = (
+            "Client ID",
+            "客户端 ID",
+            "クライアント ID",
+            "ID client",
+            "Client-ID"),
+        ["clientSecret"] = (
+            "Client secret",
+            "客户端密钥",
+            "クライアントシークレット",
+            "Secret client",
+            "Client-Geheimnis"),
+        ["configured"] = (
+            "Configured",
+            "已配置",
+            "設定済み",
+            "Configuré",
+            "Konfiguriert"),
+        ["notSet"] = (
+            "Not set",
+            "未设置",
+            "未設定",
+            "Non défini",
+            "Nicht festgelegt"),
+        ["credentialState"] = (
+            "{0} · {1}",
+            "{0} · {1}",
+            "{0} · {1}",
+            "{0} · {1}",
+            "{0} · {1}"),
+        ["saveKey"] = (
+            "Save key",
+            "保存密钥",
+            "キーを保存",
+            "Enregistrer la clé",
+            "Schlüssel speichern"),
+        ["clear"] = (
+            "Clear",
+            "清除",
+            "消去",
+            "Effacer",
+            "Löschen"),
+        ["priorityUp"] = (
+            "Move {0} up",
+            "提高 {0} 的优先级",
+            "{0} の優先順位を上げる",
+            "Remonter {0}",
+            "{0} nach oben verschieben"),
+        ["priorityDown"] = (
+            "Move {0} down",
+            "降低 {0} 的优先级",
+            "{0} の優先順位を下げる",
+            "Descendre {0}",
+            "{0} nach unten verschieben"),
+        ["on"] = (
+            "On",
+            "开启",
+            "オン",
+            "Activé",
+            "Ein"),
+        ["off"] = (
+            "Off",
+            "关闭",
+            "オフ",
+            "Désactivé",
+            "Aus"),
+        ["clearCache"] = (
+            "Clear cache",
+            "清除缓存",
+            "キャッシュを消去",
+            "Vider le cache",
+            "Cache leeren"),
+        ["cleared"] = (
+            "Cleared {0:N0} search entries and {1:N0} artist profiles.",
+            "已清除 {0:N0} 条搜索缓存和 {1:N0} 份艺术家资料。",
+            "検索結果 {0:N0} 件とアーティスト情報 {1:N0} 件を消去しました。",
+            "{0:N0} résultats de recherche et {1:N0} profils supprimés.",
+            "{0:N0} Sucheinträge und {1:N0} Künstlerprofile gelöscht."),
+        ["scrape"] = (
+            "Scrape",
+            "搜刮",
+            "情報を取得",
+            "Rechercher",
+            "Abrufen"),
+        ["pick"] = (
+            "Scrape / Pick",
+            "搜刮 / 选择",
+            "取得・選択",
+            "Rechercher / Choisir",
+            "Abrufen / Auswählen"),
+        ["localPhoto"] = (
+            "Local photo",
+            "本地照片",
+            "ローカル写真",
+            "Photo locale",
+            "Lokales Foto"),
+        ["reset"] = (
+            "Reset",
+            "重置",
+            "リセット",
+            "Réinitialiser",
+            "Zurücksetzen"),
+        ["more"] = (
+            "More",
+            "展开",
+            "もっと見る",
+            "Plus",
+            "Mehr"),
+        ["less"] = (
+            "Less",
+            "收起",
+            "閉じる",
+            "Moins",
+            "Weniger"),
+        ["source"] = (
+            "Source: {0}",
+            "来源：{0}",
+            "出典：{0}",
+            "Source : {0}",
+            "Quelle: {0}"),
+        ["artistTitle"] = (
+            "Find artist profiles",
+            "查找艺术家资料",
+            "アーティスト情報を検索",
+            "Rechercher un profil d’artiste",
+            "Künstlerprofile suchen"),
+        ["trackTitle"] = (
+            "Find track metadata",
+            "查找曲目元数据",
+            "曲のメタデータを検索",
+            "Rechercher les métadonnées d’une piste",
+            "Titelmetadaten suchen"),
+        ["albumTitle"] = (
+            "Find album metadata",
+            "查找专辑元数据",
+            "アルバムのメタデータを検索",
+            "Rechercher les métadonnées d’un album",
+            "Albummetadaten suchen"),
+        ["lyricsTitle"] = (
+            "Search online lyrics…",
+            "搜索在线歌词…",
+            "オンライン歌詞を検索…",
+            "Rechercher des paroles en ligne…",
+            "Liedtexte online suchen…"),
+        ["album"] = (
+            "Album",
+            "专辑",
+            "アルバム",
+            "Album",
+            "Album"),
+        ["title"] = (
+            "Track title",
+            "曲名",
+            "曲名",
+            "Titre de la piste",
+            "Titel"),
+        ["search"] = (
+            "Search",
+            "搜索",
+            "検索",
+            "Rechercher",
+            "Suchen"),
+        ["apply"] = (
+            "Apply",
+            "应用",
+            "適用",
+            "Appliquer",
+            "Übernehmen"),
+        ["close"] = (
+            "Close",
+            "关闭",
+            "閉じる",
+            "Fermer",
+            "Schließen"),
+        ["merged"] = (
+            "Smart merged recommendation",
+            "智能合并推荐",
+            "統合おすすめ候補",
+            "Recommandation issue de plusieurs sources",
+            "Zusammengeführte Empfehlung"),
+        ["confidence"] = (
+            "{0}% match",
+            "匹配度 {0}%",
+            "一致度 {0}%",
+            "{0} % de correspondance",
+            "{0} % Übereinstimmung"),
+        ["hit"] = (
+            "{0} ({1:N0})",
+            "{0}（{1:N0}）",
+            "{0}（{1:N0}）",
+            "{0} ({1:N0})",
+            "{0} ({1:N0})"),
+        ["miss"] = (
+            "No match",
+            "无匹配",
+            "一致なし",
+            "Aucun résultat",
+            "Kein Treffer"),
+        ["disabled"] = (
+            "Disabled",
+            "已停用",
+            "無効",
+            "Désactivé",
+            "Deaktiviert"),
+        ["missingCredentials"] = (
+            "Key needed",
+            "需要密钥",
+            "キーが必要",
+            "Clé requise",
+            "Schlüssel erforderlich"),
+        ["missingIdentifier"] = (
+            "ID unavailable",
+            "缺少标识符",
+            "ID なし",
+            "Identifiant indisponible",
+            "ID fehlt"),
+        ["providerError"] = (
+            "Error",
+            "出错",
+            "エラー",
+            "Erreur",
+            "Fehler"),
+        ["previewOnly"] = (
+            "Preview only",
+            "仅预览",
+            "プレビューのみ",
+            "Aperçu uniquement",
+            "Nur Vorschau"),
+        ["outcome"] = (
+            "{0} · {1}",
+            "{0} · {1}",
+            "{0} · {1}",
+            "{0} · {1}",
+            "{0} · {1}"),
+        ["noResults"] = (
+            "No candidates found.",
+            "未找到候选结果。",
+            "候補が見つかりませんでした。",
+            "Aucun résultat trouvé.",
+            "Keine Treffer gefunden."),
+        ["searchFailed"] = (
+            "Search failed. Try again.",
+            "搜索失败，请重试。",
+            "検索に失敗しました。再試行してください。",
+            "La recherche a échoué. Réessayez.",
+            "Die Suche ist fehlgeschlagen. Versuchen Sie es erneut."),
+        ["operationFailed"] = (
+            "The operation failed. Try again.",
+            "操作失败，请重试。",
+            "操作に失敗しました。再試行してください。",
+            "L’opération a échoué. Réessayez.",
+            "Der Vorgang ist fehlgeschlagen. Versuchen Sie es erneut."),
+        ["saveFailed"] = (
+            "The changes could not be saved.",
+            "未能保存更改。",
+            "変更を保存できませんでした。",
+            "Impossible d’enregistrer les modifications.",
+            "Die Änderungen konnten nicht gespeichert werden."),
+        ["unavailable"] = (
+            "Online music sources are unavailable.",
+            "在线音乐来源暂不可用。",
+            "オンライン音楽ソースを利用できません。",
+            "Les sources musicales en ligne sont indisponibles.",
+            "Online-Musikquellen sind nicht verfügbar."),
+        ["enableFirst"] = (
+            "Enable online metadata scraping in Settings to search.",
+            "请先在设置中启用在线元数据搜刮。",
+            "設定でオンラインメタデータの取得を有効にしてください。",
+            "Activez la recherche de métadonnées en ligne dans les paramètres.",
+            "Aktivieren Sie die Online-Metadatensuche in den Einstellungen."),
+        ["updateCover"] = (
+            "Update cover art",
+            "更新封面",
+            "ジャケット画像を更新",
+            "Mettre à jour la pochette",
+            "Cover aktualisieren"),
+        ["writeTags"] = (
+            "Write tags to local audio file",
+            "将标签写入本地音频文件",
+            "ローカルの音声ファイルにタグを書き込む",
+            "Écrire les tags dans le fichier audio local",
+            "Tags in die lokale Audiodatei schreiben"),
+        ["saveLyrics"] = (
+            "Save & bind .lrc",
+            "保存并绑定 .lrc",
+            "LRC を保存して関連付ける",
+            "Enregistrer et associer le fichier .lrc",
+            ".lrc speichern und verknüpfen"),
+        ["replaceLyrics"] = (
+            "Replace the existing .lrc file",
+            "替换已有的 .lrc 文件",
+            "既存の .lrc ファイルを置き換える",
+            "Remplacer le fichier .lrc existant",
+            "Vorhandene .lrc-Datei ersetzen"),
+        ["synced"] = (
+            "Synced lyrics",
+            "逐行同步歌词",
+            "同期歌詞",
+            "Paroles synchronisées",
+            "Synchronisierte Liedtexte"),
+        ["plain"] = (
+            "Plain lyrics",
+            "纯文本歌词",
+            "テキスト歌詞",
+            "Paroles sans synchronisation",
+            "Liedtext ohne Zeitmarken"),
+        ["instrumental"] = (
+            "Instrumental",
+            "纯音乐",
+            "インストゥルメンタル",
+            "Instrumental",
+            "Instrumental"),
+        ["trackNumber"] = (
+            "Track {0}",
+            "曲目 {0}",
+            "トラック {0}",
+            "Piste {0}",
+            "Titel {0}"),
+        ["discNumber"] = (
+            "Disc {0}",
+            "碟片 {0}",
+            "ディスク {0}",
+            "Disque {0}",
+            "Disc {0}"),
+        ["scrollLeft"] = (
+            "Scroll left",
+            "向左滚动",
+            "左にスクロール",
+            "Faire défiler vers la gauche",
+            "Nach links scrollen"),
+        ["scrollRight"] = (
+            "Scroll right",
+            "向右滚动",
+            "右にスクロール",
+            "Faire défiler vers la droite",
+            "Nach rechts scrollen"),
+    };
+
+    public static string GetScraper(string key)
+    {
+        var entry = ScraperStrings[key];
+        return Resolved switch
+        {
+            "zh-CN" => entry.Zh,
+            "ja" => entry.Ja,
+            "fr" => entry.Fr,
+            "de" => entry.De,
+            _ => entry.En,
+        };
+    }
+
+    public static string FormatScraper(string key, params object[] args) => string.Format(Culture, GetScraper(key), args);
+}

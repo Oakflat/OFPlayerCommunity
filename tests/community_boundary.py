@@ -29,7 +29,8 @@ for source in (root/'src-winui').rglob('*.cs'):
     assert not re.search(r'\b(OpenUriAsync|CreateFromUri|NetworkSourceFactory)\b',text), 'Remote video source exposed'
 assert not (root/'src-tauri/Cargo.toml').exists(), 'Legacy Tauri remains an active build'
 assert not (root/'package.json').exists(), 'Legacy frontend remains an active build'
+assert not (root/'web').exists(), 'Legacy WebView2 frontend directory must be removed (pure native WinUI 3)'
+assert not (root/'src-winui/OFPlayer.Community/Assets/web').exists(), 'Legacy Assets/web directory must be removed'
 for excluded in ('BackendAccountSessionService.cs','ConnectSessionService.cs','CloudLibraryProfile.cs','MainViewModel.Together.cs','MainViewModel.Hub.cs','MainViewModel.Licensing.cs'):
     assert not list((root/'src-winui').rglob(excluded)), 'Commercial application service restored: '+excluded
-assert (root/'web/immersive.html').is_file() and (root/'web/lyric-capsule.html').is_file()
-print(f'Community boundary passed: {len(packages)} package records; standalone projects; third-party providers and minimal DAU; no commercial services')
+print(f'Community boundary passed: {len(packages)} package records; pure native WinUI 3; standalone projects; third-party providers and minimal DAU; no commercial services')

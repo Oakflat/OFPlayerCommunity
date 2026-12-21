@@ -211,3 +211,35 @@ pub fn ensure_writable_directory(directory: &Path) -> Result<PathBuf, String> {
         )),
     }
 }
+
+pub fn existing_local_path(path: &str) -> Result<PathBuf, String> {
+    let path = path.strip_prefix("\\\\?\\").unwrap_or(path);
+    let bytes = path.as_bytes();
+    if bytes.len() < 3
+        || !bytes[0].is_ascii_alphabetic()
+        || bytes[1] != b':'
+        || !matches!(bytes[2], b'/' | b'\\')
+        || path[2..].contains(':')
+    {
+        return Err("Community accepts local media files only".into());
+    }
+    let canonical = Path::new(path)
+        .canonicalize()
+        .map_err(|e| format!("Media file unavailable: {e}"))?;
+    if canonical
+        .to_string_lossy()
+        .to_ascii_lowercase()
+        .starts_with(r"\\?\unc\")
+    {
+        return Err("Local media path required".into());
+    }
+    Ok(canonical)
+}
+
+pub fn existing_local_file(path: &str) -> Result<PathBuf, String> {
+    let canonical = existing_local_path(path)?;
+    if !canonical.is_file() {
+        return Err("Local media file required".into());
+    }
+    Ok(canonical)
+}
