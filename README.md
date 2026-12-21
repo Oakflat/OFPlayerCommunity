@@ -27,7 +27,7 @@
 
 **OFPlayer Community** 是用于 Windows 的开源音乐与视频播放器，接替早期 Tauri 社区版。可以直接导入本机文件，也可以连接自己的 WebDAV 或 Navidrome 曲库。使用这些功能无需 OFPlayer 商业账号。[数据与隐私](docs/privacy.md)
 
-要体验新版 WinUI 界面，请按下方[快速开始](#快速开始)从源码构建。Releases 中的 26.0.4 安装包对应旧 Tauri 版。
+可以在 [Releases](https://github.com/Oakflat/OFPlayerCommunity/releases/latest) 直接下载 **26.0.5** Windows 安装程序或便携压缩包，也可以按下方[快速开始](#快速开始)从源码构建。
 
 ## 全新界面
 
@@ -128,8 +128,8 @@ flowchart LR
 
 ## 快速开始
 
-> [!IMPORTANT]
-> Releases 中的 26.0.4 安装包是旧版 Tauri 社区版。全新的 WinUI 社区版目前需要从源码构建。
+> [!TIP]
+> 如果只是直接安装使用，请前往 [Releases](https://github.com/Oakflat/OFPlayerCommunity/releases/latest) 下载 **26.0.5** Windows 安装程序（`OFPlayer-Community-Setup-26.0.5-win-x64.exe`）或便携包（`OFPlayer-Community-26.0.5-win-x64.zip`）。以下为从源码自行构建的步骤。
 
 ### 环境要求
 

@@ -126,8 +126,8 @@ The native host owns music playback state. Video plays inside the WinUI process:
 
 ## Getting started
 
-> [!IMPORTANT]
-> The 26.0.4 installer under Releases is the previous Tauri-based Community edition. The new WinUI Community edition currently has to be built from source.
+> [!TIP]
+> To install without building from source, download the **26.0.5** Windows installer (`OFPlayer-Community-Setup-26.0.5-win-x64.exe`) or portable ZIP (`OFPlayer-Community-26.0.5-win-x64.zip`) from [Releases](https://github.com/Oakflat/OFPlayerCommunity/releases/latest). Follow the steps below if you want to build from source.
 
 ### Requirements
 
